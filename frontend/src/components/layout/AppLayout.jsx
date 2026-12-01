@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate, useNavigationType } from 'react-router-dom';
-import { getUserGenreWheel } from '../../api/users';
+import { getFollowRequests, getUserGenreWheel } from '../../api/users';
 import { useAuth } from '../../context/AuthContext';
 import { useLibrary } from '../../context/LibraryContext';
 import { useToast } from '../../context/ToastContext';
@@ -20,7 +20,7 @@ const NAV = [
   { to: '/progress', label: 'Progress' },
 ];
 
-function Masthead({ wheel }) {
+function Masthead({ wheel, requestCount }) {
   const { user, logout } = useAuth();
   const toast = useToast();
   const navigate = useNavigate();
@@ -70,6 +70,10 @@ function Masthead({ wheel }) {
               placeholder="Search books" aria-label="Quick search" />
           </form>
         </div>
+        {requestCount > 0 && (
+          <NavLink className={styles.requestBadge} to={`/users/${user.id_user}?tab=requests`}
+            aria-label={`${requestCount} pending follow requests`}>{requestCount}</NavLink>
+        )}
         <Menu align="end"
           trigger={({ open, toggle }) => (
             <button type="button" className={styles.account} onClick={toggle}
@@ -97,7 +101,8 @@ export function AppLayout() {
   const finishedBooks = useMemo(() => books.filter((book) => book.state === 'COMPLETED')
     .map((book) => `${book.id_book}:${book.is_favorite}`).join(','), [books]);
   const accountWheel = useAsync(() => getUserGenreWheel(user.id_user), [user.id_user, finishedBooks], { skip: loading });
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
+  const requests = useAsync(getFollowRequests, [user.id_user, pathname, search]);
   const navigationType = useNavigationType();
   useEffect(() => {
     if (navigationType !== 'POP') window.scrollTo(0, 0);
@@ -107,9 +112,9 @@ export function AppLayout() {
     <>
       <a className={styles.skip} href="#main-content">Skip to content</a>
       {/* Keyed by route so the mobile menu and quick search reset on navigation. */}
-      <Masthead key={`masthead:${pathname}`} wheel={accountWheel.error ? null : accountWheel.data} />
+      <Masthead key={`masthead:${pathname}`} requestCount={requests.data?.length} wheel={accountWheel.error ? null : accountWheel.data} />
       <main id="main-content" className={styles.content} key={pathname} tabIndex={-1}>
-        <Outlet context={accountWheel} />
+        <Outlet context={{ ...accountWheel, requests }} />
       </main>
     </>
   );

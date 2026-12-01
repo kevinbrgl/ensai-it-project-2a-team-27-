@@ -152,8 +152,8 @@ For details, see the [backend guide](src/README.md) and the [frontend guide](fro
 - 🔍 Book search through Open Library
 - 📖 Personal library with reading statuses, likes and favorites
 - ⭐ Ratings and reviews
-- 📚 Book playlists
-- 👥 Following other readers, with public and private profiles
+- 📚 Book playlists, including the books in other readers’ shared playlists
+- 👥 Following other readers, with public and private profiles and follow requests
 - 📊 Reading statistics, genre wheel, quests and achievements
 - ✨ Personalized book recommendations
 - 🛡️ Admin moderation (suspensions, bans and review removal)

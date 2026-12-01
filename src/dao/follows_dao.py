@@ -176,7 +176,24 @@ class FollowDAO:
         return [User(**row) for row in rows]
 
     def get_following_ids(self, user_id: int) -> set[int]:
-        """Get the IDs of all readers followed by this user."""
+        """Get the IDs of all readers followed by this user.
+
+        Parameters
+        ----------
+        user_id : int
+            ID of the reader whose account is being queried.
+
+        Returns
+        -------
+        set[int]
+            IDs of readers the user follows.
+
+        Raises
+        ------
+        DAOError
+            If the database operation fails.
+
+        """
         try:
             self.cur.execute(
                 "SELECT following_id FROM user_follows WHERE follower_id = %s",

@@ -63,7 +63,7 @@ export function ReadersPage() {
           {!results.loading && found.length > 0 && (
             <ul className={styles.list}>
               {found.map((u) => (
-                <UserRow key={u.id_user} user={u} showWheel action={<FollowButton user={u} social={social} />} />
+                <UserRow key={u.id_user} user={u} showWheel={u.profile_visibility === 'public' || social.isFollowing(u.id_user)} action={<FollowButton user={u} social={social} />} />
               ))}
             </ul>
           )}
@@ -91,7 +91,7 @@ export function ReadersPage() {
           {list.data?.length > 0 && (
             <ul className={styles.list}>
               {list.data.map((u) => (
-                <UserRow key={u.id_user} user={u} showWheel action={<FollowButton user={u} social={social} />} />
+                <UserRow key={u.id_user} user={u} showWheel={u.profile_visibility === 'public' || social.isFollowing(u.id_user)} action={<FollowButton user={u} social={social} />} />
               ))}
             </ul>
           )}

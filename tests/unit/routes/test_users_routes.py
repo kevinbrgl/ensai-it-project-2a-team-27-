@@ -29,6 +29,7 @@ from src.utils.exceptions import (
     AlreadyFollowingError,
     DAOError,
     NotFollowingError,
+    PrivateProfileError,
     SelfFollowError,
     SelfUnfollowError,
     UserNotFoundError,
@@ -317,7 +318,7 @@ class TestFollowUserUnitRoute:
         mock_service: Mock,
     ) -> None:
         """Following another user returns 204 No Content."""
-        mock_service.follow_user.return_value = None
+        mock_service.follow_user.return_value = "following"
 
         response = client.post(f"{USERS_URL}/2/follow")
 
@@ -795,7 +796,7 @@ class TestGetUserStatsUnitRoute:
         mock_service: Mock,
         mock_stats_service: Mock,
     ) -> None:
-        """A private profile hides its stats, even from its followers."""
+        """A private profile hides its stats from an unapproved reader."""
         friend = User(
             id_user=2,
             username="bob",
@@ -804,7 +805,7 @@ class TestGetUserStatsUnitRoute:
             profile_visibility="private",
         )
         mock_service.read.return_value = friend
-        mock_service.get_following.return_value = [friend]
+        mock_service.ensure_profile_visible.side_effect = PrivateProfileError
 
         response = client.get(f"{USERS_URL}/2/stats")
 

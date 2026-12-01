@@ -22,7 +22,11 @@ from src.main import app
 from src.models import GenreWheel, GenreWheelSegment, User
 from src.services.genre_wheel_service import GenreWheelService
 from src.services.users_service import UserService
-from src.utils.exceptions import DAOError, UserNotFoundError
+from src.utils.exceptions import (
+    DAOError,
+    PrivateProfileError,
+    UserNotFoundError,
+)
 
 GENRE_WHEEL_URL = f"{settings.API_STR}/users/1/genre-wheel"
 FULL_PERCENT = 100.0
@@ -157,6 +161,9 @@ class TestGetGenreWheelUnitRoute:
     ) -> None:
         """Another user's private profile returns 403 and no wheel."""
         target_user.profile_visibility = "private"
+        mock_user_service.ensure_profile_visible.side_effect = (
+            PrivateProfileError
+        )
         mock_user_service.read.return_value = target_user
 
         response = client.get(GENRE_WHEEL_URL)

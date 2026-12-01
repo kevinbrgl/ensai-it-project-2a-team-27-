@@ -13,7 +13,8 @@ This is the React interface for the Ex-Libris reading-tracker API in [../src/](.
 | **My library** | `/library` | Use status and favorites tabs, a genre filter, sorting and pagination. Change a status inline, like, favorite, or remove a book with confirmation. |
 | **Playlists** | `/playlists`, `/playlists/:playlistId` | Create, rename and delete playlists, view their covers and remove books. |
 | **Readers** | `/readers` | Search readers by username, see their genre wheels, follow them and see who follows you. |
-| **Reader profile** | `/users/:userId` | View a public reader's library, playlists and genre wheel. Reviews and follow lists stay visible on private profiles. Statistics are visible only to the reader's followers. Admins can suspend or ban the reader. |
+| **Reader profile** | `/users/:userId` | Browse a reader's library, playlist contents and genre wheel. Follow public accounts or request access to private accounts. Manage incoming requests on your Requests tab and remove followers on your Followers tab. Reviews and follow lists stay public. Reading another reader's statistics requires following them. Admins can suspend or ban the reader. |
+| **Reader playlist** | `/users/:userId/playlists/:playlistId` | Browse and sort the books in a shared playlist. Owners go to their editable playlist. |
 | **Progress** | `/progress` | View reading totals and a genre wheel, achievements by tier, and active quests with XP. |
 | **Settings** | `/settings` | Edit your username, email, bio and picture link. Change your password, choose a day or night theme, and set your profile to public or private. |
 
@@ -104,6 +105,7 @@ Open **http://localhost:5000**. On Onyxia, open your VS Code URL followed by `/a
 | `npm run build` | Rebuilds `dist/`, which `app.py` then serves |
 | `npm run preview` | Serves `dist/` with Vite instead of Python |
 | `npm run lint` | Runs ESLint |
+| `npm test` | Runs the Vitest component and hook tests |
 
 ---
 
@@ -131,7 +133,6 @@ The backend has no CORS middleware, so a page on `localhost:5000` cannot call `l
 These limitations come from the current API. The frontend does not add endpoints to work around them.
 
 - **Review authors** are identified only by ID. A reviewer's name appears only if the app has already loaded that reader, for example from search results, follower lists or a visited profile. Otherwise it shows “Reader #12”.
-- **Other readers' playlists** are listed by name only, because `GET /playlists/{id}` is restricted to the owner.
 - **Book search** needs the backend to reach openlibrary.org. When it can't, recommendations fall back to the best-rated local books.
 - **Book descriptions** are not included in search results, so book pages link to Open Library instead.
 - **Account deletion** is not available, because the API has no endpoint for it.
@@ -185,7 +186,11 @@ Paths are relative to `/api`. Every route except register and login sends `Autho
 | PUT | `/users/me/password` | Settings |
 | GET | `/users/me/stats`, `/users/me/quests`, `/users/me/achievements` | Home, Progress |
 | GET | `/users/search`, `/users/{id}`, `/users/{id}/genre-wheel` | Readers, profiles, account menu |
-| POST / DELETE | `/users/{id}/follow` | Follow buttons |
+| POST / DELETE | `/users/{id}/follow` | Follow, request access or unfollow |
+| DELETE | `/users/{id}/follow-request`, `/users/me/followers/{id}` | Cancel a request or remove a follower |
+| GET | `/users/me/follow-requests`, `/users/me/follow-requests/sent` | Requests tab, navigation badge and follow buttons |
+| POST | `/users/me/follow-requests/{id}/accept`, `/users/me/follow-requests/{id}/decline` | Resolve incoming requests |
+| GET | `/users/{id}/playlists/{playlistId}` | Read-only playlist page |
 | GET | `/users/{id}/followers`, `/users/{id}/following` | Readers, profiles |
 | GET | `/users/{id}/library`, `/users/{id}/playlists`, `/users/{id}/stats`, `/users/{id}/reviews` | Profiles |
 | GET | `/books/search`, `/books`, `/books/{id}` | Discover, book page |

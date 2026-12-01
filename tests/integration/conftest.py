@@ -5,9 +5,11 @@ Each test uses a cursor whose transaction is rolled back during teardown.
 
 from collections.abc import Generator
 from pathlib import Path
+from uuid import uuid4
 
 import psycopg2
 import pytest
+from fastapi import status
 from fastapi.testclient import TestClient
 from psycopg2.extensions import connection
 from psycopg2.extras import RealDictCursor
@@ -99,3 +101,46 @@ def client(cursor: RealDictCursor) -> Generator[TestClient]:
     app.dependency_overrides[get_cursor] = override_get_cursor
     yield TestClient(app)
     app.dependency_overrides.clear()
+
+
+REGISTER_URL = f"{settings.API_STR}/auth/register"
+LOGIN_URL = f"{settings.API_STR}/auth/login"
+PASSWORD = "readingpass123"
+
+
+def register_and_login(
+    client: TestClient,
+    prefix: str = "reader",
+) -> tuple[dict[str, str], int]:
+    """Register and log in a new user.
+
+    Parameters
+    ----------
+    client : TestClient
+        Client that registers and logs in the user.
+    prefix : str
+        Beginning of the username, followed by a random suffix.
+
+    Returns
+    -------
+    tuple[dict[str, str], int]
+        Authorization headers and ID of the new user.
+
+    """
+    name = f"{prefix}_{uuid4().hex[:8]}"
+    registered = client.post(
+        REGISTER_URL,
+        json={
+            "username": name,
+            "email": f"{name}@ensai.fr",
+            "password": PASSWORD,
+        },
+    )
+    assert registered.status_code == status.HTTP_201_CREATED
+    response = client.post(
+        LOGIN_URL,
+        data={"username": name, "password": PASSWORD},
+    )
+    assert response.status_code == status.HTTP_200_OK
+    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
+    return headers, registered.json()["id_user"]

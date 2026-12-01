@@ -3,7 +3,7 @@
 FastAPI resolves these dependencies for each request.
 """
 
-from collections.abc import Generator
+from collections.abc import AsyncIterator, Generator
 from typing import TYPE_CHECKING, Annotated
 
 import jwt
@@ -55,7 +55,20 @@ reusable_oauth2 = OAuth2PasswordBearer(
 )
 
 
-def get_cursor(request: Request) -> Generator[RealDictCursor]:
+async def _connection_slot(request: Request) -> AsyncIterator[None]:
+    """Wait for a pool slot before dispatching synchronous database work."""
+    slots = request.app.state.connection_slots
+    await slots.acquire()
+    try:
+        yield
+    finally:
+        slots.release()
+
+
+def get_cursor(
+    request: Request,
+    _slot: Annotated[None, Depends(_connection_slot)],
+) -> Generator[RealDictCursor]:
     """Yield a database cursor from the connection pool.
 
     Commit after a successful request and roll back on an exception.
@@ -65,6 +78,8 @@ def get_cursor(request: Request) -> Generator[RealDictCursor]:
     ----------
     request : Request
         Request whose application owns the pool.
+    _slot : None
+        Reserved connection capacity, released after cursor cleanup.
 
     Yields
     ------

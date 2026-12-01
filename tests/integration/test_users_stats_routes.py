@@ -18,49 +18,15 @@ from src.dao.books_dao import BookDAO
 from src.dao.users_dao import UserDAO
 from src.models.books import BookCreate
 from src.models.users import UserCreate
+from tests.integration.conftest import register_and_login
 
 STATS_URL = f"{settings.API_STR}/users/me/stats"
+
 USERS_URL = f"{settings.API_STR}/users"
-REGISTER_URL = f"{settings.API_STR}/auth/register"
-LOGIN_URL = f"{settings.API_STR}/auth/login"
 LIBRARY_BOOKS_URL = f"{settings.API_STR}/library/books"
-PASSWORD = "readingpass123"
 NO_RATINGS = [{"rating": rating, "count": 0} for rating in range(1, 6)]
 SHORT_BOOK_PAGES = 120
 LONG_BOOK_PAGES = 480
-
-
-def register_and_login(client: TestClient) -> tuple[dict[str, str], int]:
-    """Register and log in a new user.
-
-    Parameters
-    ----------
-    client : TestClient
-        Client that registers and logs in the user.
-
-    Returns
-    -------
-    tuple[dict[str, str], int]
-        Authorization headers and ID of the new user.
-
-    """
-    name = f"stats_{uuid4().hex[:8]}"
-    registered = client.post(
-        REGISTER_URL,
-        json={
-            "username": name,
-            "email": f"{name}@ensai.fr",
-            "password": PASSWORD,
-        },
-    )
-    assert registered.status_code == status.HTTP_201_CREATED
-    response = client.post(
-        LOGIN_URL,
-        data={"username": name, "password": PASSWORD},
-    )
-    assert response.status_code == status.HTTP_200_OK
-    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
-    return headers, registered.json()["id_user"]
 
 
 @pytest.fixture
@@ -337,3 +303,27 @@ class TestGetUserStatsRoute:
         )
 
         assert response.status_code == status.HTTP_403_FORBIDDEN
+
+
+def test_approved_private_stats(client: TestClient) -> None:
+    """Approved followers can read private statistics.
+
+    Parameters
+    ----------
+    client : TestClient
+        Test client for the application.
+
+    """
+    owner, target = register_and_login(client)
+    viewer, requester = register_and_login(client)
+    client.patch(
+        f"{USERS_URL}/me/settings",
+        headers=owner,
+        json={"profile_visibility": "private"},
+    )
+    client.post(f"{USERS_URL}/{target}/follow", headers=viewer)
+    client.post(
+        f"{USERS_URL}/me/follow-requests/{requester}/accept", headers=owner,
+    )
+    response = client.get(f"{USERS_URL}/{target}/stats", headers=viewer)
+    assert response.status_code == status.HTTP_200_OK

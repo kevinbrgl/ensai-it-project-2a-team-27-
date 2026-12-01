@@ -69,7 +69,7 @@ export async function searchUsers(username, limit = 20) {
   return results;
 }
 
-/** POST /users/{id}/follow → 204 */
+/** POST /users/{id}/follow → null (204) or {status: 'requested'} (202) */
 export function followUser(idUser) {
   return request(`/users/${idUser}/follow`, { method: 'POST' });
 }
@@ -124,4 +124,43 @@ export function getMyAchievements(status = 'all') {
 
 export function getUserGenreWheel(idUser) {
   return request(`/users/${idUser}/genre-wheel`);
+}
+
+/** GET /users/{id}/playlists/{playlistId} → PlaylistDetails (with books) */
+export function getUserPlaylist(idUser, idPlaylist) {
+  return request(`/users/${idUser}/playlists/${idPlaylist}`);
+}
+
+export function cancelFollowRequest(idUser) {
+  return request(`/users/${idUser}/follow-request`, { method: 'DELETE' });
+}
+
+export function getRelationship(idUser) {
+  return request(`/users/${idUser}/relationship`);
+}
+
+async function listRequests(path) {
+  const requests = await request(path);
+  remember(requests.map(({ user }) => user));
+  return requests;
+}
+
+export function getFollowRequests() {
+  return listRequests('/users/me/follow-requests');
+}
+
+export function getSentFollowRequests() {
+  return listRequests('/users/me/follow-requests/sent');
+}
+
+export function acceptFollowRequest(requesterId) {
+  return request(`/users/me/follow-requests/${requesterId}/accept`, { method: 'POST' });
+}
+
+export function declineFollowRequest(requesterId) {
+  return request(`/users/me/follow-requests/${requesterId}/decline`, { method: 'POST' });
+}
+
+export function removeFollower(followerId) {
+  return request(`/users/me/followers/${followerId}`, { method: 'DELETE' });
 }

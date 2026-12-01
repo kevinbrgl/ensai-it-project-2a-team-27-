@@ -1238,12 +1238,13 @@ class TestPrivateProfile:
         private_id: int,
         other_headers: dict[str, str],
     ) -> None:
-        """Following a private profile does not reveal its library."""
+        """A pending request does not reveal a private library."""
         follow = client.post(
             f"{USERS_URL}/{private_id}/follow",
             headers=other_headers,
         )
-        assert follow.status_code == status.HTTP_204_NO_CONTENT
+        assert follow.status_code == status.HTTP_202_ACCEPTED
+        assert follow.json() == {"status": "requested"}
 
         response = client.get(
             f"{USERS_URL}/{private_id}/library",

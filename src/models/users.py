@@ -196,7 +196,18 @@ class FollowResult(BaseModel):
 
 
 class RelationshipRead(BaseModel):
-    """How the signed-in reader relates to another reader."""
+    """How the signed-in reader relates to another reader.
+
+    Attributes
+    ----------
+    status : FollowStatus
+        Outgoing follow or request status, or self for the viewer.
+    follows_you : bool
+        Whether the other reader follows the viewer.
+    can_view : bool
+        Access to the library, playlists and wheel. Stats require following.
+
+    """
 
     status: FollowStatus
     follows_you: bool

@@ -6,7 +6,6 @@ conftest.py), with the real database from the .env file. Every change made
 during a test is rolled back afterwards.
 """
 
-from uuid import uuid4
 
 import pytest
 from fastapi import status
@@ -15,52 +14,12 @@ from fastapi.testclient import TestClient
 from src.core.config import settings
 from src.dao.books_dao import BookDAO
 from src.models.books import BookCreate
+from tests.integration.conftest import register_and_login
 
 USERS_URL = f"{settings.API_STR}/users"
-REGISTER_URL = f"{settings.API_STR}/auth/register"
-LOGIN_URL = f"{settings.API_STR}/auth/login"
 LIBRARY_BOOKS_URL = f"{settings.API_STR}/library/books"
 PLAYLISTS_URL = f"{settings.API_STR}/playlists"
-PASSWORD = "readingpass123"
 UNKNOWN_ID = 999999999
-
-
-def register_and_login(
-    client: TestClient,
-    prefix: str,
-) -> tuple[dict[str, str], int]:
-    """Register and log in a new user.
-
-    Parameters
-    ----------
-    client : TestClient
-        Client that registers and logs in the user.
-    prefix : str
-        Beginning of the username, followed by a random suffix.
-
-    Returns
-    -------
-    tuple[dict[str, str], int]
-        Authorization headers and ID of the new user.
-
-    """
-    name = f"{prefix}_{uuid4().hex[:8]}"
-    registered = client.post(
-        REGISTER_URL,
-        json={
-            "username": name,
-            "email": f"{name}@ensai.fr",
-            "password": PASSWORD,
-        },
-    )
-    assert registered.status_code == status.HTTP_201_CREATED
-    response = client.post(
-        LOGIN_URL,
-        data={"username": name, "password": PASSWORD},
-    )
-    assert response.status_code == status.HTTP_200_OK
-    headers = {"Authorization": f"Bearer {response.json()['access_token']}"}
-    return headers, registered.json()["id_user"]
 
 
 @pytest.fixture

@@ -20,7 +20,19 @@ REQUEST_COUNT = 2
 
 @pytest.fixture
 def readers(user_dao: UserDAO) -> tuple[int, int, int]:
-    """Create three readers in the test transaction."""
+    """Create three readers in the test transaction.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+
+    Returns
+    -------
+    tuple[int, int, int]
+        The three database-generated reader IDs.
+
+    """
 
     def create(name: str) -> int:
         return user_dao.create(
@@ -41,7 +53,16 @@ def readers(user_dao: UserDAO) -> tuple[int, int, int]:
 def test_create_and_duplicate(
     user_dao: UserDAO, readers: tuple[int, int, int],
 ) -> None:
-    """Store a request once and map duplicate pairs to a domain error."""
+    """Store a request once and map duplicate pairs to a domain error.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+
+    """
     a, b, _ = readers
     user_dao.create_follow_request(a, b)
     assert user_dao.follow_request_exists(a, b)
@@ -53,7 +74,18 @@ def test_create_and_duplicate(
 def test_invalid_target(
     user_dao: UserDAO, readers: tuple[int, int, int], *, unknown: bool,
 ) -> None:
-    """Translate foreign key and self-request constraint failures."""
+    """Translate foreign key and self-request constraint failures.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+    unknown : bool
+        Whether to use an unknown target ID.
+
+    """
     a, _, _ = readers
     with pytest.raises(UserNotFoundError if unknown else SelfFollowError):
         user_dao.create_follow_request(a, UNKNOWN_ID if unknown else a)
@@ -62,7 +94,18 @@ def test_invalid_target(
 def test_lists(
     user_dao: UserDAO, readers: tuple[int, int, int], cursor: RealDictCursor,
 ) -> None:
-    """Resolve the other reader and order each direction by creation time."""
+    """Resolve the other reader and order each direction by creation time.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+    cursor : RealDictCursor
+        Cursor shared by the current transaction.
+
+    """
     a, b, c = readers
     for pair in [(a, b), (a, c), (c, b)]:
         user_dao.create_follow_request(*pair)
@@ -85,7 +128,18 @@ def test_lists(
 def test_accept(
     user_dao: UserDAO, readers: tuple[int, int, int], *, existing: bool,
 ) -> None:
-    """Accepting consumes the request even if the follow already exists."""
+    """Accepting consumes the request even if the follow already exists.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+    existing : bool
+        Whether the requester already follows the recipient.
+
+    """
     a, b, _ = readers
     if existing:
         user_dao.add_follow(a, b)
@@ -98,7 +152,16 @@ def test_accept(
 
 
 def test_delete(user_dao: UserDAO, readers: tuple[int, int, int]) -> None:
-    """Deleting twice reports the missing request."""
+    """Deleting twice reports the missing request.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+
+    """
     a, b, _ = readers
     user_dao.create_follow_request(a, b)
     user_dao.delete_follow_request(a, b)
@@ -108,7 +171,16 @@ def test_delete(user_dao: UserDAO, readers: tuple[int, int, int]) -> None:
 
 
 def test_accept_all(user_dao: UserDAO, readers: tuple[int, int, int]) -> None:
-    """Count all moved requests and leave other targets untouched."""
+    """Count all moved requests and leave other targets untouched.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+
+    """
     a, b, c = readers
     for pair in [(a, b), (c, b), (a, c)]:
         user_dao.create_follow_request(*pair)
@@ -123,7 +195,18 @@ def test_accept_all(user_dao: UserDAO, readers: tuple[int, int, int]) -> None:
 def test_cascade(
     user_dao: UserDAO, readers: tuple[int, int, int], cursor: RealDictCursor,
 ) -> None:
-    """Deleting an account removes requests in both directions."""
+    """Deleting an account removes requests in both directions.
+
+    Parameters
+    ----------
+    user_dao : UserDAO
+        Account DAO bound to the test transaction.
+    readers : tuple[int, int, int]
+        IDs of the three test readers.
+    cursor : RealDictCursor
+        Cursor shared by the current transaction.
+
+    """
     a, b, c = readers
     user_dao.create_follow_request(a, b)
     user_dao.create_follow_request(b, c)

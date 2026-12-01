@@ -6,6 +6,7 @@ social actions, password errors, or blocked accounts.
 """
 
 from datetime import UTC, datetime, timedelta
+from typing import Literal
 
 from src.core.config import settings
 from src.core.security import (
@@ -16,8 +17,12 @@ from src.core.security import (
 from src.dao.users_dao import UserDAO
 from src.models.misc import Token
 from src.models.users import (
+    FollowRequestRead,
+    FollowStatus,
+    RelationshipRead,
     User,
     UserCreate,
+    UserPublic,
     UserRegister,
     UserSettingsUpdate,
     UserUpdate,
@@ -27,8 +32,10 @@ from src.models.users import (
 from src.utils.exceptions import (
     AccountBannedError,
     AccountSuspendedError,
+    AlreadyFollowingError,
     AuthError,
     EmailAlreadyExistsError,
+    FollowRequestAlreadyExistsError,
     IncorrectPasswordError,
     PrivateProfileError,
     SamePasswordError,
@@ -39,7 +46,7 @@ from src.utils.exceptions import (
 )
 
 
-class UserService:
+class UserService:  # ruff: ignore[too-many-public-methods]
     """Manage accounts, authentication, and follow relationships.
 
     Attributes
@@ -228,7 +235,11 @@ class UserService:
             return []
         return self.dao.search_by_username(query, limit=limit)
 
-    def follow_user(self, follower_id: int, following_id: int) -> None:
+    def follow_user(
+        self,
+        follower_id: int,
+        following_id: int,
+    ) -> Literal["following", "requested"]:
         """Follow another user.
 
         Parameters
@@ -238,23 +249,37 @@ class UserService:
         following_id : int
             ID of the user being followed.
 
+        Returns
+        -------
+        Literal["following", "requested"]
+            Immediate follow for a public target or a pending request.
+
         Raises
         ------
         SelfFollowError
             If a user attempts to follow themselves.
         UserNotFoundError
             If the target user does not exist.
-
-        Notes
-        -----
-        An existing follow relationship raises ``AlreadyFollowingError``.
+        AlreadyFollowingError
+            If the requester already follows the target.
+        FollowRequestAlreadyExistsError
+            If this private reader already has a request from the requester.
 
         """
         if follower_id == following_id:
             raise SelfFollowError
-        if self.dao.read(following_id) is None:
+        target = self.dao.read(following_id, for_follow=True)
+        if target is None:
             raise UserNotFoundError(user_id=following_id)
+        if self.dao.is_following(follower_id, following_id):
+            raise AlreadyFollowingError
+        if target.profile_visibility == "private":
+            if self.dao.follow_request_exists(follower_id, following_id):
+                raise FollowRequestAlreadyExistsError
+            self.dao.create_follow_request(follower_id, following_id)
+            return "requested"
         self.dao.add_follow(follower_id, following_id)
+        return "following"
 
     def unfollow_user(self, follower_id: int, following_id: int) -> None:
         """Unfollow another user.
@@ -437,8 +462,7 @@ class UserService:
         ):
             raise AccountSuspendedError(user.suspended_until)
 
-    @staticmethod
-    def is_profile_visible(user: User, viewer_id: int) -> bool:
+    def can_view_profile(self, user: User, viewer_id: int) -> bool:
         """Return whether the viewer can see this reader's activity.
 
         Parameters
@@ -449,14 +473,17 @@ class UserService:
             Authenticated reader making the request.
 
         """
-        return user.profile_visibility == "public" or user.id_user == viewer_id
+        return (
+            user.profile_visibility == "public"
+            or user.id_user == viewer_id
+            or self.dao.is_following(viewer_id, user.id_user)
+        )
 
-    @staticmethod
-    def ensure_profile_visible(user: User, viewer_id: int) -> None:
+    def ensure_profile_visible(self, user: User, viewer_id: int) -> None:
         """Check whether a viewer may see a user's library and activity.
 
         A private profile only shows its library, playlists, statistics and
-        genre wheel to its owner. The username, bio and picture stay
+        genre wheel to its owner and approved followers. Basic details stay
         visible, so the user can still be found and followed.
 
         Parameters
@@ -469,10 +496,10 @@ class UserService:
         Raises
         ------
         PrivateProfileError
-            If the profile is private and the viewer is not its owner.
+            If a private profile has not granted the viewer access.
 
         """
-        if not UserService.is_profile_visible(user, viewer_id):
+        if not self.can_view_profile(user, viewer_id):
             raise PrivateProfileError
 
     def update_settings(
@@ -511,4 +538,180 @@ class UserService:
         user = self.dao.update_settings(user_id, settings_in)
         if user is None:
             raise UserNotFoundError(user_id=user_id)
+        if settings_in.profile_visibility == "public":
+            self.dao.accept_all_follow_requests(user_id)
         return user
+
+    def visible_ids(self, users: list[User], viewer_id: int) -> list[int]:
+        """Get visible reader IDs using one query for the viewer's follows.
+
+        Parameters
+        ----------
+        users : list[User]
+            Reader profiles to check for visibility.
+        viewer_id : int
+            ID of the authenticated reader.
+
+        Returns
+        -------
+        list[int]
+            IDs of readers whose activity the viewer can access.
+
+        """
+        following = self.dao.get_following_ids(viewer_id)
+        return [
+            user.id_user
+            for user in users
+            if user.profile_visibility == "public"
+            or user.id_user == viewer_id
+            or user.id_user in following
+        ]
+
+    def cancel_follow_request(self, requester_id: int, target_id: int) -> None:
+        """Withdraw a pending request to an existing reader.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+        target_id : int
+            ID of the reader receiving the request.
+
+        """
+        self.read(target_id)
+        self.dao.delete_follow_request(requester_id, target_id)
+
+    def accept_follow_request(self, target_id: int, requester_id: int) -> None:
+        """Approve a request addressed to the signed-in reader.
+
+        Parameters
+        ----------
+        target_id : int
+            ID of the reader receiving the request.
+        requester_id : int
+            ID of the reader asking to follow.
+
+        """
+        self.dao.accept_follow_request(requester_id, target_id)
+
+    def decline_follow_request(
+        self, target_id: int, requester_id: int,
+    ) -> None:
+        """Decline a request addressed to the signed-in reader.
+
+        Parameters
+        ----------
+        target_id : int
+            ID of the reader receiving the request.
+        requester_id : int
+            ID of the reader asking to follow.
+
+        """
+        self.dao.delete_follow_request(requester_id, target_id)
+
+    def remove_follower(self, user_id: int, follower_id: int) -> None:
+        """Revoke the specified reader's follow relationship.
+
+        Parameters
+        ----------
+        user_id : int
+            ID of the reader whose account is being queried.
+        follower_id : int
+            ID of the follower to remove.
+
+        Raises
+        ------
+        SelfUnfollowError
+            If both readers are the same person.
+
+        """
+        if user_id == follower_id:
+            raise SelfUnfollowError
+        self.read(follower_id)
+        self.dao.remove_follow(follower_id, user_id)
+
+    def list_follow_requests(self, user_id: int) -> list[FollowRequestRead]:
+        """List the public profiles of readers waiting for approval.
+
+        Parameters
+        ----------
+        user_id : int
+            ID of the reader whose account is being queried.
+
+        Returns
+        -------
+        list[FollowRequestRead]
+            Public reader profiles and request timestamps, newest first.
+
+        """
+        return self._public_requests(
+            self.dao.list_incoming_follow_requests(user_id),
+        )
+
+    def list_sent_follow_requests(
+        self,
+        user_id: int,
+    ) -> list[FollowRequestRead]:
+        """List outstanding requests sent by the signed-in reader.
+
+        Parameters
+        ----------
+        user_id : int
+            ID of the reader whose account is being queried.
+
+        Returns
+        -------
+        list[FollowRequestRead]
+            Public reader profiles and request timestamps, newest first.
+
+        """
+        return self._public_requests(
+            self.dao.list_outgoing_follow_requests(user_id),
+        )
+
+    @staticmethod
+    def _public_requests(
+        rows: list[tuple[User, datetime]],
+    ) -> list[FollowRequestRead]:
+        return [
+            FollowRequestRead(
+                user=UserPublic.model_validate(user, from_attributes=True),
+                created_at=created_at,
+            )
+            for user, created_at in rows
+        ]
+
+    def get_relationship(
+        self, viewer_id: int, target_id: int,
+    ) -> RelationshipRead:
+        """Look up follow status in both directions and activity visibility.
+
+        Parameters
+        ----------
+        viewer_id : int
+            ID of the authenticated reader.
+        target_id : int
+            ID of the reader receiving the request.
+
+        Returns
+        -------
+        RelationshipRead
+            The outgoing status, reverse follow and visibility flags.
+
+        """
+        target = self.read(target_id)
+        if viewer_id == target_id:
+            return RelationshipRead(
+                status="self", follows_you=False, can_view=True,
+            )
+        status: FollowStatus = "none"
+        if self.dao.is_following(viewer_id, target_id):
+            status = "following"
+        elif self.dao.follow_request_exists(viewer_id, target_id):
+            status = "requested"
+        return RelationshipRead(
+            status=status,
+            follows_you=self.dao.is_following(target_id, viewer_id),
+            can_view=target.profile_visibility == "public"
+            or status == "following",
+        )

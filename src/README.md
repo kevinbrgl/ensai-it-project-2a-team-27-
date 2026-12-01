@@ -13,15 +13,31 @@ All endpoints are under `/api`. Every endpoint except register and login require
 | Library | `/library` | Add and remove books, change the reading status, set reading dates, toggle likes and favorites, list books and favorites |
 | Reviews | `/books/{id}/reviews`, `/reviews/{id}`, `/users/{id}/reviews` | Rate from 1 to 5 and comment, with one review per reader per book. Edit or delete your own review. |
 | Playlists | `/playlists` | Create, rename, delete and view playlists. Add and remove books. |
-| Users | `/users` | Edit your profile, settings and password. Search readers, follow and unfollow them, and see followers and following. View other readers' libraries, playlists and statistics, subject to profile visibility and follow rules. Get quests, achievements and genre wheels. |
+| Users | `/users` | Edit your profile, settings and password. Search readers, follow and unfollow, inspect relationships, and list or remove followers. Send, cancel, accept and decline private follow requests. View other readers’ libraries, playlist contents and follower-only statistics. Get quests, achievements and genre wheels. |
 | Recommendations | `/recommendations` | Suggestions from your favorite genres, or by `genre`, sorted by `rating`, `new` or `title` |
 | Admin | `/admin` | Suspend or ban an account and delete a review. Requires `is_admin`. |
 
 Request handling details:
 
-- **Transactions:** each request gets one cursor from a `ThreadedConnectionPool` with 1 to 5 connections. The request commits on success and rolls back on error ([api/deps.py](api/deps.py)).
+- **Transactions:** each request gets one cursor from a `ThreadedConnectionPool` with 1 to 5 connections. Concurrent requests wait asynchronously when the pool is full. The request commits on success and rolls back on error ([api/deps.py](api/deps.py)).
 - **Authentication:** passwords are hashed with bcrypt, tokens are HS256 JWTs, and revoked tokens are checked on every request. Banned or suspended accounts are rejected even if their token is still valid. Hashing and token creation are in [core/security.py](core/security.py), and the per-request checks are in [api/deps.py](api/deps.py).
 - **Open Library:** [services/open_library_client.py](services/open_library_client.py) uses a 5-second timeout. It caches successful searches for 5 minutes, keeping up to 128 entries.
+
+### Follow requests and shared playlists
+
+All paths below are relative to `/api/users` and require authentication.
+
+| Method | Path | Result |
+| --- | --- | --- |
+| POST | `/{id}/follow` | Public reader: 204. Private reader: 202 with `{"status":"requested"}`. |
+| DELETE | `/{id}/follow-request` | Cancel a pending outgoing request. |
+| GET | `/me/follow-requests`, `/me/follow-requests/sent` | Incoming and outgoing requests, newest first. Each contains a public reader profile and a timestamp. |
+| POST | `/me/follow-requests/{requester_id}/accept`, `/me/follow-requests/{requester_id}/decline` | Resolve a request addressed to the signed-in reader. |
+| DELETE | `/me/followers/{follower_id}` | Remove a follower. |
+| GET | `/{id}/relationship` | Return `status`, `follows_you` and `can_view`. |
+| GET | `/{id}/playlists/{playlist_id}` | Read a playlist and its books under the owner's visibility rules. |
+
+Private libraries, playlists and genre wheels are visible to the owner and approved followers. Reading another reader’s statistics requires following them. Making a profile public accepts outstanding requests. Existing followers keep access when the profile becomes private.
 
 ## Prerequisites and installation
 

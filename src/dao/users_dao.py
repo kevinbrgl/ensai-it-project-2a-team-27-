@@ -442,7 +442,19 @@ class UserDAO:  # ruff: ignore[too-many-public-methods]
         self,
         user_id: int,
     ) -> set[int]:
-        """Get the IDs followed by a reader."""
+        """Get the IDs followed by a reader.
+
+        Parameters
+        ----------
+        user_id : int
+            ID of the reader whose account is being queried.
+
+        Returns
+        -------
+        set[int]
+            IDs of readers the user follows.
+
+        """
         return self.follows.get_following_ids(user_id)
 
     def create_follow_request(
@@ -450,7 +462,16 @@ class UserDAO:  # ruff: ignore[too-many-public-methods]
         requester_id: int,
         target_id: int,
     ) -> None:
-        """Record a pending follow request."""
+        """Record a pending follow request.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+        target_id : int
+            ID of the reader receiving the request.
+
+        """
         self.follow_requests.create(requester_id, target_id)
 
     def follow_request_exists(
@@ -458,7 +479,21 @@ class UserDAO:  # ruff: ignore[too-many-public-methods]
         requester_id: int,
         target_id: int,
     ) -> bool:
-        """Check whether a request exists."""
+        """Check whether a request exists.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+        target_id : int
+            ID of the reader receiving the request.
+
+        Returns
+        -------
+        bool
+            Whether the request exists.
+
+        """
         return self.follow_requests.exists(requester_id, target_id)
 
     def delete_follow_request(
@@ -466,7 +501,16 @@ class UserDAO:  # ruff: ignore[too-many-public-methods]
         requester_id: int,
         target_id: int,
     ) -> None:
-        """Delete a pending request."""
+        """Delete a pending request.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+        target_id : int
+            ID of the reader receiving the request.
+
+        """
         self.follow_requests.delete(requester_id, target_id)
 
     def accept_follow_request(
@@ -474,26 +518,71 @@ class UserDAO:  # ruff: ignore[too-many-public-methods]
         requester_id: int,
         target_id: int,
     ) -> None:
-        """Approve a request from a specific reader."""
+        """Approve a request from a specific reader.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+        target_id : int
+            ID of the reader receiving the request.
+
+        """
         self.follow_requests.accept(requester_id, target_id)
 
     def accept_all_follow_requests(
         self,
         target_id: int,
     ) -> int:
-        """Approve every request to the target."""
+        """Approve every request to the target.
+
+        Parameters
+        ----------
+        target_id : int
+            ID of the reader receiving the request.
+
+        Returns
+        -------
+        int
+            Number of requests consumed, including existing follows.
+
+        """
         return self.follow_requests.accept_all(target_id)
 
     def list_incoming_follow_requests(
         self,
         target_id: int,
     ) -> list[tuple[User, datetime]]:
-        """List incoming requests, newest first."""
+        """List incoming requests, newest first.
+
+        Parameters
+        ----------
+        target_id : int
+            ID of the reader receiving the request.
+
+        Returns
+        -------
+        list[tuple[User, datetime]]
+            Other readers paired with the time they requested access.
+
+        """
         return self.follow_requests.list_incoming(target_id)
 
     def list_outgoing_follow_requests(
         self,
         requester_id: int,
     ) -> list[tuple[User, datetime]]:
-        """List outgoing requests, newest first."""
+        """List outgoing requests, newest first.
+
+        Parameters
+        ----------
+        requester_id : int
+            ID of the reader asking to follow.
+
+        Returns
+        -------
+        list[tuple[User, datetime]]
+            Other readers paired with the time they requested access.
+
+        """
         return self.follow_requests.list_outgoing(requester_id)

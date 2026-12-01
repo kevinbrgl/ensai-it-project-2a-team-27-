@@ -33,3 +33,15 @@
   .search { margin: 0; padding: 8px 10px; }
   .search input { width: 100%; font-size: 1rem; }
 }
+
+.requestBadge {
+  display: inline-grid;
+  place-items: center;
+  min-width: 1.75rem;
+  height: 1.75rem;
+  padding-inline: var(--space-1);
+  border-radius: 100vw;
+  background: var(--accent-600);
+  color: var(--surface);
+  font-weight: 600;
+}

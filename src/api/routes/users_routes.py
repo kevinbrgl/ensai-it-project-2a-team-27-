@@ -1,6 +1,6 @@
 """Routes for user operations in the FastAPI application.
 
-Provides endpoints for profile reading, search, follow, unfollow,
+Provides endpoints for profile reading, search, follow requests, unfollow,
 followers, following, quests, achievements, genre wheel, settings, and updates.
 Registration is handled in auth_routes.py.
 """
@@ -9,6 +9,7 @@ import logging
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, status
+from fastapi.responses import JSONResponse, Response
 
 from src.api.deps import (
     AchievementServiceDep,
@@ -30,22 +31,27 @@ from src.models import (
     UserUpdatePassword,
 )
 from src.models.library import LibraryBookDetails
-from src.models.playlists import PlaylistRead
+from src.models.playlists import PlaylistDetails, PlaylistRead
 from src.models.stats import UserStats
 from src.models.users import (
+    FollowRequestRead,
+    FollowResult,
+    RelationshipRead,
     UserMe,
     UserPublic,
     UserSearchParams,
     UserSearchResult,
     UserSettingsUpdate,
 )
-from src.services.users_service import UserService
 from src.utils.exceptions import (
     AlreadyFollowingError,
     DAOError,
     EmailAlreadyExistsError,
+    FollowRequestAlreadyExistsError,
+    FollowRequestNotFoundError,
     IncorrectPasswordError,
     NotFollowingError,
+    PlaylistNotFoundError,
     PrivateProfileError,
     SamePasswordError,
     SelfFollowError,
@@ -162,7 +168,8 @@ def update_my_settings(
     **Use cases:**
 
     - Switch the app to night mode
-    - Mark your profile as private
+    - Keep existing followers when you make your profile private
+    - Approve all pending requests when you make your profile public
 
     **Example request:**
 
@@ -359,6 +366,7 @@ def get_my_achievements(
 
 def _reader_previews(
     matches: list[User],
+    service: UserServiceDep,
     viewer_id: int,
     wheel_service: GenreWheelServiceDep,
     *,
@@ -367,11 +375,7 @@ def _reader_previews(
     """Attach genre wheels visible to the viewer when requested."""
     wheels = {}
     if include:
-        visible_ids = [
-            user.id_user
-            for user in matches
-            if UserService.is_profile_visible(user, viewer_id)
-        ]
+        visible_ids = service.visible_ids(matches, viewer_id)
         wheels = wheel_service.get_genre_wheels(visible_ids)
     results = [
         UserSearchResult.model_validate(user, from_attributes=True)
@@ -441,6 +445,7 @@ def search_users(
         )
         return _reader_previews(
             matches,
+            service,
             current_user.id_user,
             wheel_service,
             include=query.include_genre_wheel,
@@ -456,200 +461,245 @@ def search_users(
         ) from None
 
 
-# Declared after /me and /search, so that it does not shadow them.
 @router.get(
-    "/{user_id}",
-    response_model=UserPublic,
-    status_code=status.HTTP_200_OK,
-    summary="👤 See the profile of a user",
+    "/me/follow-requests",
+    summary="📥 List incoming follow requests",
     responses={
-        404: {"description": "User not found"},
         500: {"description": "Database error"},
     },
 )
-def read_user(
+def list_follow_requests(
     service: UserServiceDep,
-    _current_user: CurrentUser,
-    user_id: int,
-) -> User:
-    """Return the **public profile** of any user.
+    current_user: CurrentUser,
+) -> list[FollowRequestRead]:
+    """List the readers waiting for your approval.
 
     🔒 Authentication required
-
-    **Returns:** their ID, username, bio, profile picture and profile
-    visibility (`public` or `private`).
-
-    **Good to know:** the email address, the password and the other
-    settings are **never** returned. A private profile still shows
-    this card, so the user can be found and followed.
     \f
 
     Parameters
     ----------
     service : UserService
-        User service dependency.
-    _current_user : User
-        Authenticated user making the request.
-    user_id : int
-        ID of the user whose profile to retrieve.
+        Account service for this transaction.
+    current_user : User
+        Authenticated reader.
 
     Returns
     -------
-    User
-        Account data for the requested user.
+    list[FollowRequestRead]
+        Pending requests with public profile details.
 
     Raises
     ------
     HTTPException
-        404 if the user is not found, 500 on database error.
+        On database failure.
 
     """
     try:
-        return service.read(user_id)
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
+        return service.list_follow_requests(current_user.id_user)
     except DAOError:
-        logger.exception("Failed to read the profile of user %s", user_id)
+        logger.exception(
+            "Could not list follow requests for user %s", current_user.id_user,
+        )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not retrieve the user.",
+            detail="Could not list follow requests.",
         ) from None
 
 
-@router.post(
-    "/{user_id}/follow",
-    status_code=status.HTTP_204_NO_CONTENT,
-    summary="➕ Follow a user",
+@router.get(
+    "/me/follow-requests/sent",
+    summary="📤 List sent follow requests",
     responses={
-        400: {"description": "You cannot follow yourself"},
-        404: {"description": "User not found"},
-        409: {"description": "Already following this user"},
         500: {"description": "Database error"},
     },
 )
-def follow_user(
+def list_sent_follow_requests(
     service: UserServiceDep,
     current_user: CurrentUser,
-    user_id: int,
-) -> None:
-    """Start **following** another user.
+) -> list[FollowRequestRead]:
+    """List your outstanding requests to private profiles.
 
     🔒 Authentication required
-
-    **Rules:**
-
-    - You cannot follow **yourself**
-    - You cannot follow the same user **twice**
-
-    **Good to know:** following a user lets you see their **reading
-    statistics**.
-
-    **Response:** `204 No Content`, with an empty body.
     \f
 
     Parameters
     ----------
     service : UserService
-        User service dependency.
+        Account service for this transaction.
     current_user : User
-        Authenticated user starting the follow.
-    user_id : int
-        ID of the user to follow (following).
+        Authenticated reader.
+
+    Returns
+    -------
+    list[FollowRequestRead]
+        Pending requests with public profile details.
 
     Raises
     ------
     HTTPException
-        400 if user attempts to follow themselves, 404 if target user is not
-        found, 409 if already following, 500 on database error.
+        On database failure.
 
     """
     try:
-        service.follow_user(
-            follower_id=current_user.id_user,
-            following_id=user_id,
-        )
-    except SelfFollowError:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Users cannot follow themselves.",
-        ) from None
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
-    except AlreadyFollowingError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="Already following this user.",
-        ) from None
+        return service.list_sent_follow_requests(current_user.id_user)
     except DAOError:
         logger.exception(
-            "Failed to follow user %s for follower %s",
-            user_id,
+            "Could not list sent follow requests for user %s",
             current_user.id_user,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not follow user.",
+            detail="Could not list sent follow requests.",
         ) from None
 
 
-@router.delete(
-    "/{user_id}/follow",
+@router.post(
+    "/me/follow-requests/{requester_id}/accept",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="➖ Unfollow a user",
+    summary="✅ Accept a follow request",
     responses={
-        400: {"description": "You cannot unfollow yourself"},
-        404: {"description": "User not found, or not followed"},
+        404: {"description": "Follow request not found."},
         500: {"description": "Database error"},
     },
 )
-def unfollow_user(
+def accept_follow_request(
     service: UserServiceDep,
     current_user: CurrentUser,
-    user_id: int,
+    requester_id: int,
 ) -> None:
-    """Stop **following** a user.
+    """Give this requester access to your private activity.
 
     🔒 Authentication required
-
-    **Rule:** you must **currently follow** this user.
-
-    **Good to know:** you lose access to their **reading
-    statistics**.
-
-    **Response:** `204 No Content`, with an empty body.
     \f
 
     Parameters
     ----------
     service : UserService
-        User service dependency.
+        Account service for this transaction.
     current_user : User
-        Authenticated user ending the follow.
-    user_id : int
-        ID of the user to unfollow (following).
+        Authenticated reader.
+    requester_id : int
+        ID of the other reader.
 
     Raises
     ------
     HTTPException
-        400 if user attempts to unfollow themselves, 404 if target user is not
-        found or not currently followed, 500 on database error.
+        404 for a missing request, 500 on a database error.
 
     """
     try:
-        service.unfollow_user(
-            follower_id=current_user.id_user,
-            following_id=user_id,
+        service.accept_follow_request(current_user.id_user, requester_id)
+    except FollowRequestNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Follow request not found.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Could not accept follow request for user %s",
+            current_user.id_user,
         )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not accept follow request.",
+        ) from None
+
+
+@router.post(
+    "/me/follow-requests/{requester_id}/decline",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="✖️ Decline a follow request",
+    responses={
+        404: {"description": "Follow request not found."},
+        500: {"description": "Database error"},
+    },
+)
+def decline_follow_request(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    requester_id: int,
+) -> None:
+    """Dismiss this request. The reader can request again later.
+
+    🔒 Authentication required
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        Account service for this transaction.
+    current_user : User
+        Authenticated reader.
+    requester_id : int
+        ID of the other reader.
+
+    Raises
+    ------
+    HTTPException
+        404 for a missing request, 500 on a database error.
+
+    """
+    try:
+        service.decline_follow_request(current_user.id_user, requester_id)
+    except FollowRequestNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Follow request not found.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Could not decline follow request for user %s",
+            current_user.id_user,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not decline follow request.",
+        ) from None
+
+
+@router.delete(
+    "/me/followers/{follower_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="➖ Remove a follower",
+    responses={
+        400: {"description": "You cannot remove yourself."},
+        404: {"description": "User not found. This user does not follow you."},
+        500: {"description": "Database error"},
+    },
+)
+def remove_follower(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    follower_id: int,
+) -> None:
+    """Remove this reader from your followers.
+
+    🔒 Authentication required
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        Account service for this transaction.
+    current_user : User
+        Authenticated reader.
+    follower_id : int
+        ID of the other reader.
+
+    Raises
+    ------
+    HTTPException
+        400 for self-removal, 404 for a missing reader or follow,
+        or 500 on a database error.
+
+    """
+    try:
+        service.remove_follower(current_user.id_user, follower_id)
     except SelfUnfollowError:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Users cannot unfollow themselves.",
+            detail="You cannot remove yourself.",
         ) from None
     except UserNotFoundError:
         raise HTTPException(
@@ -659,161 +709,15 @@ def unfollow_user(
     except NotFollowingError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Not following this user.",
+            detail="This user does not follow you.",
         ) from None
     except DAOError:
         logger.exception(
-            "Failed to unfollow user %s for follower %s",
-            user_id,
-            current_user.id_user,
+            "Could not remove follower for user %s", current_user.id_user,
         )
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not unfollow user.",
-        ) from None
-
-
-@router.get(
-    "/{user_id}/followers",
-    response_model_exclude_unset=True,
-    status_code=status.HTTP_200_OK,
-    summary="👥 List the followers of a user",
-    responses={
-        404: {"description": "User not found"},
-        500: {"description": "Database error"},
-    },
-)
-def get_followers(
-    service: UserServiceDep,
-    current_user: CurrentUser,
-    user_id: int,
-    wheel_service: GenreWheelServiceDep,
-    *,
-    include_genre_wheel: bool = False,
-) -> list[UserSearchResult]:
-    """List the users who **follow** a given user.
-
-    🔒 Authentication required
-
-    **Behavior:** the **most recent** followers come first.
-
-    **Good to know:** use your own user ID to see **your**
-    followers. The list is **empty** when nobody follows the user.
-    \f
-
-    Parameters
-    ----------
-    service : UserService
-        User service dependency.
-    wheel_service : GenreWheelService
-        Loads visible genre wheels.
-    include_genre_wheel : bool
-        Include genre wheels in the list.
-    current_user : User
-        Authenticated user making the request.
-    user_id : int
-        ID of the user whose followers to retrieve.
-
-    Returns
-    -------
-    list[UserSearchResult]
-        List of followers.
-
-    Raises
-    ------
-    HTTPException
-        404 if the user is not found, 500 on database error.
-
-    """
-    try:
-        return _reader_previews(
-            service.get_followers(user_id),
-            current_user.id_user,
-            wheel_service,
-            include=include_genre_wheel,
-        )
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
-    except DAOError:
-        logger.exception("Failed to get followers for user %s", user_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not retrieve followers.",
-        ) from None
-
-
-@router.get(
-    "/{user_id}/following",
-    response_model_exclude_unset=True,
-    status_code=status.HTTP_200_OK,
-    summary="👥 List the users followed by a user",
-    responses={
-        404: {"description": "User not found"},
-        500: {"description": "Database error"},
-    },
-)
-def get_following(
-    service: UserServiceDep,
-    current_user: CurrentUser,
-    user_id: int,
-    wheel_service: GenreWheelServiceDep,
-    *,
-    include_genre_wheel: bool = False,
-) -> list[UserSearchResult]:
-    """List the users that a given user **is following**.
-
-    🔒 Authentication required
-
-    **Behavior:** the **most recently followed** users come first.
-
-    **Good to know:** use your own user ID to see who **you**
-    follow. The list is **empty** when the user follows nobody.
-    \f
-
-    Parameters
-    ----------
-    service : UserService
-        User service dependency.
-    wheel_service : GenreWheelService
-        Loads visible genre wheels.
-    include_genre_wheel : bool
-        Include genre wheels in the list.
-    current_user : User
-        Authenticated user making the request.
-    user_id : int
-        ID of the user whose followed users to retrieve.
-
-    Returns
-    -------
-    list[UserSearchResult]
-        List of followed users.
-
-    Raises
-    ------
-    HTTPException
-        404 if the user is not found, 500 on database error.
-
-    """
-    try:
-        return _reader_previews(
-            service.get_following(user_id),
-            current_user.id_user,
-            wheel_service,
-            include=include_genre_wheel,
-        )
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
-    except DAOError:
-        logger.exception("Failed to get following for user %s", user_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not retrieve followed users.",
+            detail="Could not remove follower.",
         ) from None
 
 
@@ -1003,164 +907,6 @@ def update_self_password(
 
 
 @router.get(
-    "/{user_id}/library",
-    summary="📚 See the library of a user",
-    responses={
-        403: {"description": "This profile is private"},
-        404: {"description": "User not found"},
-        500: {"description": "Database error"},
-    },
-)
-def get_user_library(
-    user_service: UserServiceDep,
-    library_service: LibraryServiceDep,
-    current_user: CurrentUser,
-    user_id: int,
-    status_filter: Annotated[
-        str | None,
-        Query(
-            alias="status",
-            pattern="^(READING|WANT_TO_READ|COMPLETED|ABANDONED)$",
-            description="Filter by reading state",
-        ),
-    ] = None,
-) -> list[LibraryBookDetails]:
-    """List the books of **another user's library**.
-
-    🔒 Authentication required
-
-    **Filter:** `status` keeps only the books in one reading status
-    (`WANT_TO_READ`, `READING`, `COMPLETED` or `ABANDONED`). Without
-    it, **all** the books are returned.
-
-    **Returns:** for each book, its details plus the reading status,
-    like, favorite flag and reading dates of the user.
-
-    **Good to know:** every logged-in user can see the library of
-    **any public profile**, even without following them. A **private**
-    profile only shows its library to its owner.
-    \f
-
-    Parameters
-    ----------
-    user_service : UserService
-        User service dependency.
-    library_service : LibraryService
-        Library service dependency.
-    current_user : User
-        Authenticated user making the request.
-    user_id : int
-        ID of the user whose library to retrieve.
-    status_filter : str | None, optional
-        Reading status to filter by.
-
-    Returns
-    -------
-    list[LibraryBookDetails]
-        The books of the user's library.
-
-    Raises
-    ------
-    HTTPException
-        403 if the profile is private, 404 if the user is not found, 500 on
-        database error.
-
-    """
-    try:
-        target = user_service.read(user_id)
-        UserService.ensure_profile_visible(target, current_user.id_user)
-        return library_service.list_books(user_id, status_filter)
-    except PrivateProfileError:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=PRIVATE_PROFILE,
-        ) from None
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
-    except DAOError:
-        logger.exception("Failed to get the library of user %s", user_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not retrieve the library.",
-        ) from None
-
-
-@router.get(
-    "/{user_id}/playlists",
-    summary="🎵 See the playlists of a user",
-    responses={
-        403: {"description": "This profile is private"},
-        404: {"description": "User not found"},
-        500: {"description": "Database error"},
-    },
-)
-def get_user_playlists(
-    user_service: UserServiceDep,
-    playlist_service: PlaylistServiceDep,
-    current_user: CurrentUser,
-    user_id: int,
-) -> list[PlaylistRead]:
-    """List the **playlists of another user**, in creation order.
-
-    🔒 Authentication required
-
-    **Returns:** the ID and the name of each playlist, without its
-    books.
-
-    **Good to know:** every logged-in user can see the playlists of
-    **any public profile**, even without following them. A **private**
-    profile only shows its playlists to its owner.
-    \f
-
-    Parameters
-    ----------
-    user_service : UserService
-        User service dependency.
-    playlist_service : PlaylistService
-        Playlist service dependency.
-    current_user : User
-        Authenticated user making the request.
-    user_id : int
-        ID of the user whose playlists to retrieve.
-
-    Returns
-    -------
-    list[PlaylistRead]
-        The user's playlists, in creation order.
-
-    Raises
-    ------
-    HTTPException
-        403 if the profile is private, 404 if the user is not found, 500 on
-        database error.
-
-    """
-    try:
-        target = user_service.read(user_id)
-        UserService.ensure_profile_visible(target, current_user.id_user)
-        return playlist_service.list_playlists(user_id)
-    except PrivateProfileError:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=PRIVATE_PROFILE,
-        ) from None
-    except UserNotFoundError:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found.",
-        ) from None
-    except DAOError:
-        logger.exception("Failed to get the playlists of user %s", user_id)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Could not retrieve the playlists.",
-        ) from None
-
-
-@router.get(
     "/me/stats",
     summary="📊 Get my reading statistics",
     responses={500: {"description": "Database error"}},
@@ -1230,6 +976,731 @@ def read_my_stats(
         ) from None
 
 
+# Declared after /me and /search, so that it does not shadow them.
+@router.get(
+    "/{user_id}",
+    response_model=UserPublic,
+    status_code=status.HTTP_200_OK,
+    summary="👤 See the profile of a user",
+    responses={
+        404: {"description": "User not found"},
+        500: {"description": "Database error"},
+    },
+)
+def read_user(
+    service: UserServiceDep,
+    _current_user: CurrentUser,
+    user_id: int,
+) -> User:
+    """Return the **public profile** of any user.
+
+    🔒 Authentication required
+
+    **Returns:** their ID, username, bio, profile picture and profile
+    visibility (`public` or `private`).
+
+    **Good to know:** the email address, the password and the other
+    settings are **never** returned. A private profile still shows
+    this card, so the user can be found and followed.
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        User service dependency.
+    _current_user : User
+        Authenticated user making the request.
+    user_id : int
+        ID of the user whose profile to retrieve.
+
+    Returns
+    -------
+    User
+        Account data for the requested user.
+
+    Raises
+    ------
+    HTTPException
+        404 if the user is not found, 500 on database error.
+
+    """
+    try:
+        return service.read(user_id)
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception("Failed to read the profile of user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve the user.",
+        ) from None
+
+
+@router.post(
+    "/{user_id}/follow",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="➕ Follow a user",
+    responses={
+        202: {"model": FollowResult, "description": "Waiting for approval"},
+        204: {"description": "Following immediately"},
+        400: {"description": "You cannot follow yourself"},
+        404: {"description": "User not found"},
+        409: {"description": "Already following or request pending"},
+        500: {"description": "Database error"},
+    },
+)
+def follow_user(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+) -> Response:
+    """Start **following** another user.
+
+    🔒 Authentication required
+
+    **Rules:**
+
+    - You cannot follow **yourself**
+    - You cannot follow the same user **twice**
+
+    **Good to know:** following a user lets you see their **reading
+    statistics**.
+
+    Public profiles return **204** immediately. Private profiles return
+    **202** with `{"status": "requested"}` until the owner approves.
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        User service dependency.
+    current_user : User
+        Authenticated user starting the follow.
+    user_id : int
+        ID of the user to follow (following).
+
+    Raises
+    ------
+    HTTPException
+        400 if user attempts to follow themselves, 404 if target user is not
+        found, 409 if already following, 500 on database error.
+
+    """
+    try:
+        result = service.follow_user(
+            follower_id=current_user.id_user,
+            following_id=user_id,
+        )
+        if result == "requested":
+            return JSONResponse(
+                status_code=status.HTTP_202_ACCEPTED,
+                content=FollowResult(status=result).model_dump(),
+            )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+    except FollowRequestAlreadyExistsError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except SelfFollowError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Users cannot follow themselves.",
+        ) from None
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except AlreadyFollowingError:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Already following this user.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Failed to follow user %s for follower %s",
+            user_id,
+            current_user.id_user,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not follow user.",
+        ) from None
+
+
+@router.delete(
+    "/{user_id}/follow-request",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="↩️ Cancel a follow request",
+    responses={
+        404: {"description": "User not found. Follow request not found."},
+        500: {"description": "Database error"},
+    },
+)
+def cancel_follow_request(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+) -> None:
+    """Withdraw your pending request to this reader.
+
+    🔒 Authentication required
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        Account service for this transaction.
+    current_user : User
+        Authenticated reader.
+    user_id : int
+        ID of the other reader.
+
+    Raises
+    ------
+    HTTPException
+        404 for an unknown reader or request, 500 on a database error.
+
+    """
+    try:
+        service.cancel_follow_request(current_user.id_user, user_id)
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except FollowRequestNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Follow request not found.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Could not cancel follow request for user %s",
+            current_user.id_user,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not cancel follow request.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/relationship",
+    summary="👥 See your relationship",
+    responses={
+        404: {"description": "User not found."},
+        500: {"description": "Database error"},
+    },
+)
+def get_relationship(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+) -> RelationshipRead:
+    """See your follow status and whether you can view this profile.
+
+    🔒 Authentication required
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        Account service for this transaction.
+    current_user : User
+        Authenticated reader.
+    user_id : int
+        ID of the other reader.
+
+    Returns
+    -------
+    RelationshipRead
+        The viewer's relationship to this reader.
+
+    Raises
+    ------
+    HTTPException
+        404 for an unknown reader, 500 on a database error.
+
+    """
+    try:
+        return service.get_relationship(current_user.id_user, user_id)
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Could not get relationship for user %s", current_user.id_user,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not get relationship.",
+        ) from None
+
+
+@router.delete(
+    "/{user_id}/follow",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="➖ Unfollow a user",
+    responses={
+        400: {"description": "You cannot unfollow yourself"},
+        404: {"description": "User not found, or not followed"},
+        500: {"description": "Database error"},
+    },
+)
+def unfollow_user(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+) -> None:
+    """Stop **following** a user.
+
+    🔒 Authentication required
+
+    **Rule:** you must **currently follow** this user.
+
+    **Good to know:** you lose access to their **reading
+    statistics**.
+
+    **Response:** `204 No Content`, with an empty body.
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        User service dependency.
+    current_user : User
+        Authenticated user ending the follow.
+    user_id : int
+        ID of the user to unfollow (following).
+
+    Raises
+    ------
+    HTTPException
+        400 if user attempts to unfollow themselves, 404 if target user is not
+        found or not currently followed, 500 on database error.
+
+    """
+    try:
+        service.unfollow_user(
+            follower_id=current_user.id_user,
+            following_id=user_id,
+        )
+    except SelfUnfollowError:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Users cannot unfollow themselves.",
+        ) from None
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except NotFollowingError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not following this user.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Failed to unfollow user %s for follower %s",
+            user_id,
+            current_user.id_user,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not unfollow user.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/followers",
+    response_model_exclude_unset=True,
+    status_code=status.HTTP_200_OK,
+    summary="👥 List the followers of a user",
+    responses={
+        404: {"description": "User not found"},
+        500: {"description": "Database error"},
+    },
+)
+def get_followers(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+    wheel_service: GenreWheelServiceDep,
+    *,
+    include_genre_wheel: bool = False,
+) -> list[UserSearchResult]:
+    """List the users who **follow** a given user.
+
+    🔒 Authentication required
+
+    **Behavior:** the **most recent** followers come first.
+
+    **Good to know:** use your own user ID to see **your**
+    followers. The list is **empty** when nobody follows the user.
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        User service dependency.
+    wheel_service : GenreWheelService
+        Loads visible genre wheels.
+    include_genre_wheel : bool
+        Include genre wheels in the list.
+    current_user : User
+        Authenticated user making the request.
+    user_id : int
+        ID of the user whose followers to retrieve.
+
+    Returns
+    -------
+    list[UserSearchResult]
+        List of followers.
+
+    Raises
+    ------
+    HTTPException
+        404 if the user is not found, 500 on database error.
+
+    """
+    try:
+        return _reader_previews(
+            service.get_followers(user_id),
+            service,
+            current_user.id_user,
+            wheel_service,
+            include=include_genre_wheel,
+        )
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception("Failed to get followers for user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve followers.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/following",
+    response_model_exclude_unset=True,
+    status_code=status.HTTP_200_OK,
+    summary="👥 List the users followed by a user",
+    responses={
+        404: {"description": "User not found"},
+        500: {"description": "Database error"},
+    },
+)
+def get_following(
+    service: UserServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+    wheel_service: GenreWheelServiceDep,
+    *,
+    include_genre_wheel: bool = False,
+) -> list[UserSearchResult]:
+    """List the users that a given user **is following**.
+
+    🔒 Authentication required
+
+    **Behavior:** the **most recently followed** users come first.
+
+    **Good to know:** use your own user ID to see who **you**
+    follow. The list is **empty** when the user follows nobody.
+    \f
+
+    Parameters
+    ----------
+    service : UserService
+        User service dependency.
+    wheel_service : GenreWheelService
+        Loads visible genre wheels.
+    include_genre_wheel : bool
+        Include genre wheels in the list.
+    current_user : User
+        Authenticated user making the request.
+    user_id : int
+        ID of the user whose followed users to retrieve.
+
+    Returns
+    -------
+    list[UserSearchResult]
+        List of followed users.
+
+    Raises
+    ------
+    HTTPException
+        404 if the user is not found, 500 on database error.
+
+    """
+    try:
+        return _reader_previews(
+            service.get_following(user_id),
+            service,
+            current_user.id_user,
+            wheel_service,
+            include=include_genre_wheel,
+        )
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception("Failed to get following for user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve followed users.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/library",
+    summary="📚 See the library of a user",
+    responses={
+        403: {"description": "This profile is private"},
+        404: {"description": "User not found"},
+        500: {"description": "Database error"},
+    },
+)
+def get_user_library(
+    user_service: UserServiceDep,
+    library_service: LibraryServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+    status_filter: Annotated[
+        str | None,
+        Query(
+            alias="status",
+            pattern="^(READING|WANT_TO_READ|COMPLETED|ABANDONED)$",
+            description="Filter by reading state",
+        ),
+    ] = None,
+) -> list[LibraryBookDetails]:
+    """List the books of **another user's library**.
+
+    🔒 Authentication required
+
+    **Filter:** `status` keeps only the books in one reading status
+    (`WANT_TO_READ`, `READING`, `COMPLETED` or `ABANDONED`). Without
+    it, **all** the books are returned.
+
+    **Returns:** for each book, its details plus the reading status,
+    like, favorite flag and reading dates of the user.
+
+    **Good to know:** every logged-in user can see the library of
+    **any public profile**, even without following them. A **private**
+    profile shares its library with its owner and approved followers.
+    \f
+
+    Parameters
+    ----------
+    user_service : UserService
+        User service dependency.
+    library_service : LibraryService
+        Library service dependency.
+    current_user : User
+        Authenticated user making the request.
+    user_id : int
+        ID of the user whose library to retrieve.
+    status_filter : str | None, optional
+        Reading status to filter by.
+
+    Returns
+    -------
+    list[LibraryBookDetails]
+        The books of the user's library.
+
+    Raises
+    ------
+    HTTPException
+        403 if the profile is private, 404 if the user is not found, 500 on
+        database error.
+
+    """
+    try:
+        target = user_service.read(user_id)
+        user_service.ensure_profile_visible(target, current_user.id_user)
+        return library_service.list_books(user_id, status_filter)
+    except PrivateProfileError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=PRIVATE_PROFILE,
+        ) from None
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception("Failed to get the library of user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve the library.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/playlists",
+    summary="🎵 See the playlists of a user",
+    responses={
+        403: {"description": "This profile is private"},
+        404: {"description": "User not found"},
+        500: {"description": "Database error"},
+    },
+)
+def get_user_playlists(
+    user_service: UserServiceDep,
+    playlist_service: PlaylistServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+) -> list[PlaylistRead]:
+    """List the **playlists of another user**, in creation order.
+
+    🔒 Authentication required
+
+    **Returns:** the ID and the name of each playlist, without its
+    books.
+
+    **Good to know:** every logged-in user can see the playlists of
+    **any public profile**, even without following them. A **private**
+    profile shares playlists with its owner and approved followers.
+    Open `/users/{user_id}/playlists/{playlist_id}` to see the books.
+    \f
+
+    Parameters
+    ----------
+    user_service : UserService
+        User service dependency.
+    playlist_service : PlaylistService
+        Playlist service dependency.
+    current_user : User
+        Authenticated user making the request.
+    user_id : int
+        ID of the user whose playlists to retrieve.
+
+    Returns
+    -------
+    list[PlaylistRead]
+        The user's playlists, in creation order.
+
+    Raises
+    ------
+    HTTPException
+        403 if the profile is private, 404 if the user is not found, 500 on
+        database error.
+
+    """
+    try:
+        target = user_service.read(user_id)
+        user_service.ensure_profile_visible(target, current_user.id_user)
+        return playlist_service.list_playlists(user_id)
+    except PrivateProfileError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=PRIVATE_PROFILE,
+        ) from None
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except DAOError:
+        logger.exception("Failed to get the playlists of user %s", user_id)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve the playlists.",
+        ) from None
+
+
+@router.get(
+    "/{user_id}/playlists/{playlist_id}",
+    response_model=PlaylistDetails,  # ruff: ignore[fast-api-redundant-response-model]
+    summary="🎵 See a playlist of a user",
+    responses={
+        403: {"description": "This profile is private"},
+        404: {"description": "User or playlist not found"},
+        500: {"description": "Database error"},
+    },
+)
+def get_user_playlist(
+    user_service: UserServiceDep,
+    playlist_service: PlaylistServiceDep,
+    current_user: CurrentUser,
+    user_id: int,
+    playlist_id: int,
+) -> PlaylistDetails:
+    """Read the books in a reader's playlist.
+
+    Anyone signed in can view a public reader's playlist. Private playlists
+    are visible to their owner and to followers the owner has approved.
+    \f
+
+    Parameters
+    ----------
+    user_service : UserService
+        User service dependency.
+    playlist_service : PlaylistService
+        Playlist service dependency.
+    current_user : User
+        Authenticated user making the request.
+    user_id : int
+        Playlist owner's ID.
+    playlist_id : int
+        Playlist to open.
+
+    Returns
+    -------
+    PlaylistDetails
+        Playlist details including its books.
+
+    Raises
+    ------
+    HTTPException
+        403 if access is private, 404 for a missing owner or playlist,
+        or 500 on a database error.
+
+    """
+    try:
+        target = user_service.read(user_id)
+        user_service.ensure_profile_visible(target, current_user.id_user)
+        return playlist_service.get_playlist(user_id, playlist_id)
+    except PrivateProfileError:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=PRIVATE_PROFILE,
+        ) from None
+    except UserNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found.",
+        ) from None
+    except PlaylistNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Playlist not found.",
+        ) from None
+    except DAOError:
+        logger.exception(
+            "Failed to get playlist %s of user %s", playlist_id, user_id,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not retrieve the playlist.",
+        ) from None
+
+
 @router.get(
     "/{user_id}/stats",
     summary="📊 See the reading statistics of a friend",
@@ -1253,7 +1724,7 @@ def get_user_stats(
     🔒 Authentication required, **followers only**
 
     **Rule:** you must **follow** this user, otherwise the access is
-    refused. A **private** profile never shares its statistics.
+    refused. Private readers share statistics with approved followers.
 
     **Returns:**
 
@@ -1289,7 +1760,7 @@ def get_user_stats(
     """
     try:
         target = user_service.read(user_id=user_id)
-        UserService.ensure_profile_visible(target, current_user.id_user)
+        user_service.ensure_profile_visible(target, current_user.id_user)
 
         is_following = any(
             user.id_user == user_id
@@ -1343,7 +1814,7 @@ def get_user_genre_wheel(
     Computes weighted proportions for each genre based on completed reads,
     review ratings, and favorite markers. Returns an empty grey state
     when the user has not completed any book yet. A **private** profile
-    only shows its wheel to its owner.
+    shares its wheel with its owner and approved followers.
 
     **Returns:**
 
@@ -1378,7 +1849,7 @@ def get_user_genre_wheel(
     """
     try:
         target = user_service.read(user_id=user_id)
-        UserService.ensure_profile_visible(target, current_user.id_user)
+        user_service.ensure_profile_visible(target, current_user.id_user)
         return wheel_service.get_genre_wheel(user_id=user_id)
     except PrivateProfileError:
         raise HTTPException(

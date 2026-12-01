@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { Link, useOutletContext, useParams } from 'react-router-dom';
 import { getBook } from '../api/books';
 import { listUserReviews } from '../api/reviews';
@@ -9,6 +10,10 @@ import { GenreWheel } from '../components/stats/GenreWheel';
 import { GenreWheelAvatar } from '../components/stats/GenreWheelAvatar';
 import { StatsPanels } from '../components/stats/StatsPanels';
 import { FollowButton } from '../components/users/FollowButton';
+import { FollowRequestList } from '../components/users/FollowRequestList';
+import { PrivateState, isPrivateError } from '../components/users/PrivateState';
+import { ConfirmDialog } from '../components/ui/ConfirmDialog';
+import { useToast } from '../context/ToastContext';
 import { UserRow } from '../components/users/UserRow';
 import { Button } from '../components/ui/Button';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
@@ -52,10 +57,11 @@ function ReaderProfile({ id }) {
   const profile = isMe ? me : fetched.data || usersApi.getKnownUser(id);
   const name = profile?.username || `Reader #${id}`;
   // Your own library stays visible to you when your profile is private.
-  const isPrivate = !isMe && profile?.profile_visibility === 'private';
+  const isPrivate = !isMe && profile?.profile_visibility === 'private' && !followsThem;
   const accountWheel = useOutletContext();
-  const readerWheel = useAsync(() => usersApi.getUserGenreWheel(id), [id], {
-    skip: isMe || !validId || fetched.data?.profile_visibility !== 'public',
+  const requests = accountWheel?.requests;
+  const readerWheel = useAsync(() => usersApi.getUserGenreWheel(id), [id, followsThem], {
+    skip: isMe || !validId || !profile || isPrivate,
   });
   const wheel = isMe ? accountWheel : readerWheel;
   useDocumentTitle(name);
@@ -69,7 +75,8 @@ function ReaderProfile({ id }) {
   }
 
   if (fetched.error) return <ErrorState error={fetched.error} onRetry={fetched.reload} title="Reader profile didn’t load" />;
-  if (!isMe && fetched.loading) return <ListSkeleton />;
+  if (!isMe && profile?.profile_visibility === 'private' && social.error) return <ErrorState error={social.error} onRetry={social.reload} />;
+  if (!isMe && (fetched.loading || (isPrivate && social.loading))) return <ListSkeleton />;
 
   const tabs = [
     { value: 'library', label: 'Library' },
@@ -79,6 +86,7 @@ function ReaderProfile({ id }) {
     { value: 'stats', label: 'Stats' },
     { value: 'followers', label: 'Followers', count: followers.data?.length },
     { value: 'following', label: 'Following', count: following.data?.length },
+    ...(isMe ? [{ value: 'requests', label: 'Requests', count: requests?.data?.length }] : []),
   ];
   const tab = tabs.some((item) => item.value === requestedTab) ? requestedTab : 'library';
 
@@ -108,41 +116,27 @@ function ReaderProfile({ id }) {
         <SegmentedControl label="Profile sections" options={tabs} value={tab} onChange={setTab} />
       </div>
 
-      {isPrivate && ['library', 'playlists', 'genre-wheel', 'stats'].includes(tab) && <PrivateState name={name} />}
-      {!isPrivate && tab === 'library' && <UserLibrary id={id} name={name} />}
+      {isPrivate && ['library', 'playlists', 'genre-wheel', 'stats'].includes(tab) && <PrivateState profile={profile} social={social} />}
+      {!isPrivate && tab === 'library' && <UserLibrary key={String(followsThem)} id={id} profile={profile} social={social} />}
       {tab === 'reviews' && <UserReviews id={id} isMe={isMe} />}
-      {!isPrivate && tab === 'playlists' && <UserPlaylists id={id} isMe={isMe} name={name} />}
+      {!isPrivate && tab === 'playlists' && <UserPlaylists key={String(followsThem)} id={id} isMe={isMe} profile={profile} social={social} />}
       {!isPrivate && tab === 'genre-wheel' && <GenreWheel user={profile} state={wheel} />}
       {!isPrivate && tab === 'stats' && <UserStats id={id} isMe={isMe} name={name} social={social} profile={profile} />}
-      {tab === 'followers' && <PeopleList state={followers} social={social} meId={me.id_user} empty={`Nobody follows ${isMe ? 'you' : name} yet.`} />}
+      {isMe && tab === 'requests' && <FollowRequestList requests={requests} followers={followers} />}
+      {tab === 'followers' && <PeopleList canRemove={isMe} state={followers} social={social} meId={me.id_user} empty={`Nobody follows ${isMe ? 'you' : name} yet.`} />}
       {tab === 'following' && <PeopleList state={following} social={social} meId={me.id_user} empty={`${isMe ? 'You don’t' : `${name} doesn’t`} follow anyone yet.`} />}
     </>
   );
 }
 
-// The API answers 403 with this message when a profile is private.
-const PRIVATE_PROFILE = 'This profile is private.';
-
-function isPrivateError(error) {
-  return error?.status === 403 && error.message === PRIVATE_PROFILE;
-}
-
-function PrivateState({ name }) {
-  return (
-    <EmptyState icon="lock" title={`${name}’s profile is private`}>
-      Their library, playlists, genre wheel and reading stats are only visible to them. Their reviews stay public.
-    </EmptyState>
-  );
-}
-
-function UserLibrary({ id, name }) {
+function UserLibrary({ id, profile, social }) {
   const [status, setStatus] = useSearchParamState('status', 'all');
   const { data, error, loading, reload } = useAsync(
     () => usersApi.getUserLibrary(id, status === 'all' ? undefined : status),
     [id, status],
   );
   // The profile may have become private after this page was loaded.
-  if (isPrivateError(error)) return <PrivateState name={name} />;
+  if (isPrivateError(error)) return <PrivateState profile={profile} social={social} />;
   return (
     <>
       <div className={page.toolbar}>
@@ -186,9 +180,9 @@ function UserReviews({ id, isMe }) {
   );
 }
 
-function UserPlaylists({ id, isMe, name }) {
+function UserPlaylists({ id, isMe, profile, social }) {
   const { data, error, loading, reload } = useAsync(() => usersApi.getUserPlaylists(id), [id]);
-  if (isPrivateError(error)) return <PrivateState name={name} />;
+  if (isPrivateError(error)) return <PrivateState profile={profile} social={social} />;
   if (error) return <ErrorState error={error} onRetry={reload} />;
   if (loading) return <ListSkeleton />;
   if (!data.length) return <EmptyState icon="playlists" title="No playlists yet" />;
@@ -196,13 +190,9 @@ function UserPlaylists({ id, isMe, name }) {
     <ul className={`${page.list} ${styles.playlists}`}>
       {data.map((playlist) => (
         <li key={playlist.id_playlist}>
-          {isMe ? (
-            <Link to={`/playlists/${playlist.id_playlist}`} className={styles.playlistLink}>
-              {playlist.name}
-            </Link>
-          ) : (
-            <span className={styles.playlistName}>{playlist.name}</span>
-          )}
+          <Link to={isMe ? `/playlists/${playlist.id_playlist}` : `/users/${id}/playlists/${playlist.id_playlist}`} className={styles.playlistLink}>
+            {playlist.name}
+          </Link>
         </li>
       ))}
     </ul>
@@ -215,7 +205,7 @@ function UserStats({ id, isMe, name, social, profile }) {
     () => (isMe ? usersApi.getMyStats() : usersApi.getUserStats(id)),
     [id, isMe, followsThem],
   );
-  if (isPrivateError(error)) return <PrivateState name={name} />;
+  if (isPrivateError(error)) return <PrivateState profile={profile} social={social} />;
   if (error?.status === 403) {
     return (
       <EmptyState
@@ -232,16 +222,35 @@ function UserStats({ id, isMe, name, social, profile }) {
   return <StatsPanels stats={data} />;
 }
 
-function PeopleList({ state, social, meId, empty }) {
+function PeopleList({ state, social, meId, empty, canRemove }) {
+  const [selected, setSelected] = useState(null);
+  const toast = useToast();
+  const remove = async () => {
+    try {
+      await usersApi.removeFollower(selected.id_user);
+      state.reload();
+    } catch (error) {
+      toast.error(error.message);
+    }
+  };
   if (state.error) return <ErrorState error={state.error} onRetry={state.reload} />;
   if (state.loading) return <ListSkeleton />;
   if (!state.data.length) return <p className={page.muted}>{empty}</p>;
   return (
-    <ul className={`${page.list} ${styles.people}`}>
-      {state.data.map((u) => (
-        <UserRow key={u.id_user} user={u} action={u.id_user !== meId && <FollowButton user={u} social={social} />} />
-      ))}
-    </ul>
+    <>
+      <ul className={`${page.list} ${styles.people}`}>
+        {state.data.map((u) => (
+          <UserRow key={u.id_user} user={u} action={u.id_user !== meId && (
+            <div className={styles.rowActions}>
+              <FollowButton user={u} social={social} />
+              {canRemove && <Button size="sm" onClick={() => setSelected(u)} aria-label={`Remove ${u.username} from followers`}>Remove</Button>}
+            </div>
+          )} />
+        ))}
+      </ul>
+      <ConfirmDialog open={Boolean(selected)} title={`Remove ${selected?.username} from your followers?`}
+        message="They won't see your private profile anymore." confirmLabel="Remove" onConfirm={remove} onClose={() => setSelected(null)} />
+    </>
   );
 }
 

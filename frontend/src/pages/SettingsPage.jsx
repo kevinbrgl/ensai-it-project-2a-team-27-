@@ -1,5 +1,6 @@
+import { useOutletContext } from 'react-router-dom';
 import { useState } from 'react';
-import { changePassword, getMyProfile, updateMe, updateSettings } from '../api/users';
+import { changePassword, getFollowRequests, getMyProfile, updateMe, updateSettings } from '../api/users';
 import { Avatar } from '../components/ui/Avatar';
 import { Button } from '../components/ui/Button';
 import { Field } from '../components/ui/Field';
@@ -150,6 +151,7 @@ function ProfileForm({ user, onSaved }) {
 }
 
 function PreferencesForm() {
+  const { requests } = useOutletContext();
   const { user, setUser } = useAuth();
   const toast = useToast();
   const [saving, setSaving] = useState(false);
@@ -161,9 +163,12 @@ function PreferencesForm() {
     setSaving(true);
     setUser((current) => ({ ...current, [field]: value }));
     try {
+      const publishing = field === 'profile_visibility' && previous === 'private' && value === 'public';
+      const pending = publishing && (await getFollowRequests()).length > 0;
       const updated = await updateSettings({ [field]: value });
       setUser((current) => ({ ...current, [field]: updated[field] }));
-      toast.success('Preferences saved.');
+      if (publishing) requests.reload();
+      toast.success(pending ? 'Pending follow requests were accepted.' : 'Preferences saved.');
     } catch (err) {
       setUser((current) => ({ ...current, [field]: previous }));
       toast.error(err.message);
@@ -189,8 +194,9 @@ function PreferencesForm() {
         <div>
           <h3 className={styles.settingLabel}>Profile visibility</h3>
           <p className={styles.text}>
-            A private profile keeps your library, playlists and reading stats visible only to you.
-            Your reviews stay public.
+            {user.profile_visibility === 'private'
+              ? 'Only readers you approve can see your library, playlists, genre wheel and stats. Your reviews stay public.'
+              : 'Anyone can see your library, playlists, genre wheel and stats.'}
           </p>
         </div>
         <SegmentedControl

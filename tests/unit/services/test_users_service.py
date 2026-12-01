@@ -3,7 +3,8 @@
 The UserDAO is replaced by a mock: no database is needed.
 """
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING
 from unittest.mock import Mock
 
 import jwt
@@ -15,12 +16,14 @@ from src.core.config import settings
 from src.core.security import ALGORITHM, verify_password
 from src.dao.users_dao import UserDAO
 from src.models import Token, User, UserCreate, UserRegister
-from src.models.users import UserUpdatePassword
+from src.models.users import UserSettingsUpdate, UserUpdatePassword
 from src.services.users_service import UserService
 from src.utils.exceptions import (
     AlreadyFollowingError,
     AuthError,
     EmailAlreadyExistsError,
+    FollowRequestAlreadyExistsError,
+    FollowRequestNotFoundError,
     NotFollowingError,
     PrivateProfileError,
     SelfFollowError,
@@ -28,6 +31,10 @@ from src.utils.exceptions import (
     UserAlreadyExistsError,
     UserNotFoundError,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 
 USERNAME = "johndoe"
 EMAIL = "john@ensai.fr"
@@ -38,7 +45,9 @@ FAKE_JWT = "fake.jwt.value"
 @pytest.fixture
 def mock_dao(mocker: MockerFixture) -> Mock:
     """Return a fake UserDAO with the same methods as the real one."""
-    return mocker.Mock(spec=UserDAO)
+    dao = mocker.Mock(spec=UserDAO)
+    dao.is_following.return_value = False
+    return dao
 
 
 @pytest.fixture
@@ -341,9 +350,10 @@ class TestFollowUser:
         """Following another existing user succeeds."""
         mock_dao.read.return_value = db_user
 
-        service.follow_user(follower_id=1, following_id=2)
+        assert service.follow_user(1, 2) == "following"
+        mock_dao.create_follow_request.assert_not_called()
 
-        mock_dao.read.assert_called_once_with(2)
+        mock_dao.read.assert_called_once_with(2, for_follow=True)
         mock_dao.add_follow.assert_called_once_with(1, 2)
 
     def test_follow_self_rejected(
@@ -369,7 +379,7 @@ class TestFollowUser:
         with pytest.raises(UserNotFoundError):
             service.follow_user(follower_id=1, following_id=999)
 
-        mock_dao.read.assert_called_once_with(999)
+        mock_dao.read.assert_called_once_with(999, for_follow=True)
         mock_dao.add_follow.assert_not_called()
 
     def test_follow_already_following(
@@ -566,22 +576,34 @@ class TestGetFollowing:
 class TestEnsureProfileVisible:
     """Tests for UserService.ensure_profile_visible."""
 
-    def test_public_profile_visible_to_anyone(self, db_user: User) -> None:
+    def test_public_profile_visible_to_anyone(
+        self,
+        service: UserService,
+        db_user: User,
+    ) -> None:
         """A public profile can be seen by another user."""
-        UserService.ensure_profile_visible(db_user, viewer_id=2)
+        service.ensure_profile_visible(db_user, viewer_id=2)
 
-    def test_private_profile_visible_to_owner(self, db_user: User) -> None:
+    def test_private_profile_visible_to_owner(
+        self,
+        service: UserService,
+        db_user: User,
+    ) -> None:
         """The owner of a private profile can still see it."""
         db_user.profile_visibility = "private"
 
-        UserService.ensure_profile_visible(db_user, viewer_id=1)
+        service.ensure_profile_visible(db_user, viewer_id=1)
 
-    def test_private_profile_hidden_from_others(self, db_user: User) -> None:
+    def test_private_profile_hidden_from_others(
+        self,
+        service: UserService,
+        db_user: User,
+    ) -> None:
         """Another user gets PrivateProfileError on a private profile."""
         db_user.profile_visibility = "private"
 
         with pytest.raises(PrivateProfileError):
-            UserService.ensure_profile_visible(db_user, viewer_id=2)
+            service.ensure_profile_visible(db_user, viewer_id=2)
 
 
 class TestPasswordLength:
@@ -605,3 +627,229 @@ class TestPasswordLength:
                 current_password=PASSWORD,
                 new_password="é" * 37,
             )
+
+
+def test_private_follow(
+    service: UserService, mock_dao: Mock, db_user: User,
+) -> None:
+    """Distinguish a new request from pending and approved relationships.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    db_user : User
+        Reader returned by the mock DAO.
+
+    """
+    db_user.profile_visibility = "private"
+    mock_dao.read.return_value = db_user
+    mock_dao.follow_request_exists.return_value = False
+    assert service.follow_user(2, 1) == "requested"
+    mock_dao.create_follow_request.assert_called_once_with(2, 1)
+    mock_dao.follow_request_exists.return_value = True
+    with pytest.raises(FollowRequestAlreadyExistsError):
+        service.follow_user(2, 1)
+    mock_dao.is_following.return_value = True
+    with pytest.raises(AlreadyFollowingError):
+        service.follow_user(2, 1)
+    mock_dao.create_follow_request.assert_called_once()
+    mock_dao.add_follow.assert_not_called()
+
+
+@pytest.mark.parametrize("operation", ["accept", "decline", "cancel"])
+def test_resolve_request(
+    service: UserService, mock_dao: Mock, operation: str,
+) -> None:
+    """Scope request mutations to the correct requester and target.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    operation : str
+        Request mutation under test.
+
+    """
+    resolve: Callable[[int, int], None]
+    if operation == "cancel":
+        resolve = service.cancel_follow_request
+        pair = (1, 2)
+    else:
+        resolve = (
+            service.accept_follow_request
+            if operation == "accept"
+            else service.decline_follow_request
+        )
+        pair = (2, 1)
+    change = (
+        mock_dao.accept_follow_request
+        if operation == "accept"
+        else mock_dao.delete_follow_request
+    )
+    resolve(*pair)
+    change.assert_called_once_with(1, 2)
+    change.side_effect = FollowRequestNotFoundError
+    with pytest.raises(FollowRequestNotFoundError):
+        resolve(*pair)
+
+
+def test_missing_target(service: UserService, mock_dao: Mock) -> None:
+    """Cancel and remove require the other reader to exist.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+
+    """
+    mock_dao.read.return_value = None
+    with pytest.raises(UserNotFoundError):
+        service.cancel_follow_request(1, 2)
+    with pytest.raises(UserNotFoundError):
+        service.remove_follower(1, 2)
+
+
+def test_remove_follower(service: UserService, mock_dao: Mock) -> None:
+    """Remove only the incoming relationship.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+
+    """
+    with pytest.raises(SelfUnfollowError):
+        service.remove_follower(1, 1)
+    service.remove_follower(1, 2)
+    mock_dao.remove_follow.assert_called_once_with(2, 1)
+    mock_dao.remove_follow.side_effect = NotFollowingError
+    with pytest.raises(NotFollowingError):
+        service.remove_follower(1, 2)
+
+
+def test_request_profiles(
+    service: UserService, mock_dao: Mock, db_user: User,
+) -> None:
+    """Expose public fields and the request timestamp in both lists.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    db_user : User
+        Reader returned by the mock DAO.
+
+    """
+    now = datetime.now(UTC)
+    for read, query in [
+        (service.list_follow_requests, mock_dao.list_incoming_follow_requests),
+        (
+            service.list_sent_follow_requests,
+            mock_dao.list_outgoing_follow_requests,
+        ),
+    ]:
+        query.return_value = [(db_user, now)]
+        (item,) = read(2)
+        assert item.created_at == now
+        assert item.user.username == db_user.username
+        assert {"password_hash", "email"}.isdisjoint(item.user.model_dump())
+        query.assert_called_once_with(2)
+
+
+def test_visibility(
+    service: UserService, mock_dao: Mock, db_user: User,
+) -> None:
+    """Only private third-party profiles require a follow lookup.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    db_user : User
+        Reader returned by the mock DAO.
+
+    """
+    assert service.can_view_profile(db_user, 2)
+    db_user.profile_visibility = "private"
+    assert service.can_view_profile(db_user, db_user.id_user)
+    mock_dao.is_following.assert_not_called()
+    assert not service.can_view_profile(db_user, 2)
+    mock_dao.is_following.return_value = True
+    service.ensure_profile_visible(db_user, 2)
+    mock_dao.get_following_ids.return_value = {db_user.id_user}
+    stranger = db_user.model_copy(update={"id_user": 3})
+    assert service.visible_ids([db_user, stranger], 2) == [db_user.id_user]
+    mock_dao.get_following_ids.assert_called_once_with(2)
+
+
+@pytest.mark.parametrize(
+    "expected", ["self", "none", "following", "requested"],
+)
+def test_relationship(
+    service: UserService, mock_dao: Mock, db_user: User, expected: str,
+) -> None:
+    """Describe each relationship and its effect on private access.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    db_user : User
+        Reader returned by the mock DAO.
+    expected : str
+        Expected relationship status.
+
+    """
+    db_user.profile_visibility = "private"
+    mock_dao.read.return_value = db_user
+    mock_dao.is_following.side_effect = [expected == "following", True]
+    mock_dao.follow_request_exists.return_value = expected == "requested"
+    result = service.get_relationship(1 if expected == "self" else 2, 1)
+    assert result.status == expected
+    assert result.can_view == (expected in {"self", "following"})
+    assert result.follows_you == (expected != "self")
+
+
+@pytest.mark.parametrize(
+    "settings_in",
+    [
+        UserSettingsUpdate(profile_visibility="public"),
+        UserSettingsUpdate(profile_visibility="private"),
+        UserSettingsUpdate(theme="night"),
+    ],
+)
+def test_auto_accept(
+    service: UserService, mock_dao: Mock, settings_in: UserSettingsUpdate,
+) -> None:
+    """Only an explicit switch to public accepts outstanding requests.
+
+    Parameters
+    ----------
+    service : UserService
+        Account service backed by the mock DAO.
+    mock_dao : Mock
+        Mock account persistence layer.
+    settings_in : UserSettingsUpdate
+        Settings submitted by the reader.
+
+    """
+    service.update_settings(1, settings_in)
+    if settings_in.profile_visibility == "public":
+        mock_dao.accept_all_follow_requests.assert_called_once_with(1)
+    else:
+        mock_dao.accept_all_follow_requests.assert_not_called()

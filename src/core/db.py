@@ -1,5 +1,6 @@
 """Database connection pool initialization for FastAPI."""
 
+from asyncio import Semaphore
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -24,6 +25,7 @@ def init_pool(app: FastAPI) -> None:
         maxconn=5,
         dsn=settings.postgres_dsn.unicode_string(),
     )
+    app.state.connection_slots = Semaphore(app.state.db_pool.maxconn)
 
 
 def close_pool(app: FastAPI) -> None:

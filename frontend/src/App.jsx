@@ -12,6 +12,7 @@ import { ReadersPage } from './pages/ReadersPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PlaylistPage } from './pages/PlaylistPage';
 import { PlaylistsPage } from './pages/PlaylistsPage';
+import { UserPlaylistPage } from './pages/UserPlaylistPage';
 import { UserPage } from './pages/UserPage';
 
 export default function App() {
@@ -33,6 +34,7 @@ export default function App() {
         <Route path="playlists" element={<PlaylistsPage />} />
         <Route path="playlists/:playlistId" element={<PlaylistPage />} />
         <Route path="readers" element={<ReadersPage />} />
+        <Route path="users/:userId/playlists/:playlistId" element={<UserPlaylistPage />} />
         <Route path="users/:userId" element={<UserPage />} />
         <Route path="progress" element={<ProgressPage />} />
         <Route path="settings" element={<SettingsPage />} />

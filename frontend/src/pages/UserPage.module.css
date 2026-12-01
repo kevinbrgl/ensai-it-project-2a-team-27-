@@ -9,7 +9,7 @@
 .reviewBook:hover { color: var(--accent-600); }
 .reviewAuthor { font-family: var(--font-sans); font-size: var(--text-sm); color: var(--text-muted); font-weight: 400; }
 .playlists { display: flex; flex-wrap: wrap; gap: var(--space-3); }
-.playlistLink, .playlistName {
+.playlistLink {
   display: inline-flex;
   align-items: center;
   min-height: 40px;
@@ -26,3 +26,5 @@
   .header { flex-wrap: wrap; }
   .headerAction { flex-wrap: wrap; }
 }
+.rowActions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); }
+@media (max-width: 480px) { .rowActions { flex-direction: column; } }

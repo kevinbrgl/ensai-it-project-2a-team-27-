@@ -25,6 +25,10 @@ export default [
     },
   },
   {
+    files: ['src/components/users/PrivateState.jsx'],
+    rules: { 'react-refresh/only-export-components': ['warn', { allowExportNames: ['isPrivateError'] }] },
+  },
+  {
     // Context files intentionally export a provider and its hook together.
     files: ['src/context/**/*.jsx'],
     rules: { 'react-refresh/only-export-components': 'off' },

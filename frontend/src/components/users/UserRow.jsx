@@ -4,7 +4,7 @@ import { Avatar } from '../ui/Avatar';
 import styles from './UserRow.module.css';
 
 /** A reader in a list: avatar, name and bio, with an optional action. */
-export function UserRow({ user, action, showWheel = false }) {
+export function UserRow({ user, action, detail, showWheel = false }) {
   return (
     <li className={styles.row}>
       <Link to={`/users/${user.id_user}`} className={styles.identity}>
@@ -13,6 +13,7 @@ export function UserRow({ user, action, showWheel = false }) {
           : <Avatar user={user} size={40} />}
         <span className={styles.text}>
           <span className={styles.name}>{user.username}</span>
+          {detail}
           {user.bio && <span className={styles.bio}>{user.bio}</span>}
         </span>
       </Link>
