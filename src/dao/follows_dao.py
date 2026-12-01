@@ -175,6 +175,17 @@ class FollowDAO:
             raise DAOError from exc
         return [User(**row) for row in rows]
 
+    def get_following_ids(self, user_id: int) -> set[int]:
+        """Get the IDs of all readers followed by this user."""
+        try:
+            self.cur.execute(
+                "SELECT following_id FROM user_follows WHERE follower_id = %s",
+                (user_id,),
+            )
+            return {row["following_id"] for row in self.cur.fetchall()}
+        except DBError as exc:
+            raise DAOError from exc
+
     def get_following(self, user_id: int) -> list[User]:
         """Retrieve all users followed by the specified user.
 

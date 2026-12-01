@@ -177,3 +177,27 @@ class User(UserCreate, UserMe):
 
     is_banned: bool = False
     suspended_until: datetime | None = None
+
+
+type FollowStatus = Literal["self", "following", "requested", "none"]
+
+
+class FollowRequestRead(BaseModel):
+    """A pending follow request, as shown to one of its two readers."""
+
+    user: UserPublic
+    created_at: datetime
+
+
+class FollowResult(BaseModel):
+    """Result of following a reader or requesting access."""
+
+    status: Literal["following", "requested"]
+
+
+class RelationshipRead(BaseModel):
+    """How the signed-in reader relates to another reader."""
+
+    status: FollowStatus
+    follows_you: bool
+    can_view: bool

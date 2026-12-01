@@ -3,9 +3,11 @@
 from datetime import datetime
 
 from psycopg2 import Error as DBError
+from psycopg2 import sql
 from psycopg2.errors import UniqueViolation
 from psycopg2.extras import RealDictCursor
 
+from src.dao.follow_requests_dao import FollowRequestDAO
 from src.dao.follows_dao import FollowDAO
 from src.models.users import (
     User,
@@ -20,7 +22,7 @@ from src.utils.exceptions import (
 )
 
 
-class UserDAO:
+class UserDAO:  # ruff: ignore[too-many-public-methods]
     """Manage user profiles, preferences, moderation, and follows.
 
     Attributes
@@ -41,6 +43,7 @@ class UserDAO:
         """
         self.cur = cursor
         self.follows = FollowDAO(cursor)
+        self.follow_requests = FollowRequestDAO(cursor)
 
     def create(self, user_create: UserCreate) -> User:
         """Create a new user in the database.
@@ -87,13 +90,15 @@ class UserDAO:
             raise DAOError(msg)
         return User(**row)
 
-    def read(self, user_id: int) -> User | None:
+    def read(self, user_id: int, *, for_follow: bool = False) -> User | None:
         """Read a user by their ID.
 
         Parameters
         ----------
         user_id : int
             ID of the user to read.
+        for_follow : bool
+            Lock visibility until the follow decision is committed.
 
         Returns
         -------
@@ -108,13 +113,14 @@ class UserDAO:
         """
         try:
             self.cur.execute(
-                """
+                sql.SQL("""
                 SELECT id_user, username, email, password_hash,
                        bio, profile_picture, theme, profile_visibility,
                        is_admin, is_banned, suspended_until
                 FROM users
                 WHERE id_user = %s
-                """,
+                """)
+                + sql.SQL(" FOR NO KEY UPDATE" if for_follow else ""),
                 (user_id,),
             )
             row = self.cur.fetchone()
@@ -431,3 +437,63 @@ class UserDAO:
         except DBError as exc:
             raise DAOError from exc
         return User(**row) if row else None
+
+    def get_following_ids(
+        self,
+        user_id: int,
+    ) -> set[int]:
+        """Get the IDs followed by a reader."""
+        return self.follows.get_following_ids(user_id)
+
+    def create_follow_request(
+        self,
+        requester_id: int,
+        target_id: int,
+    ) -> None:
+        """Record a pending follow request."""
+        self.follow_requests.create(requester_id, target_id)
+
+    def follow_request_exists(
+        self,
+        requester_id: int,
+        target_id: int,
+    ) -> bool:
+        """Check whether a request exists."""
+        return self.follow_requests.exists(requester_id, target_id)
+
+    def delete_follow_request(
+        self,
+        requester_id: int,
+        target_id: int,
+    ) -> None:
+        """Delete a pending request."""
+        self.follow_requests.delete(requester_id, target_id)
+
+    def accept_follow_request(
+        self,
+        requester_id: int,
+        target_id: int,
+    ) -> None:
+        """Approve a request from a specific reader."""
+        self.follow_requests.accept(requester_id, target_id)
+
+    def accept_all_follow_requests(
+        self,
+        target_id: int,
+    ) -> int:
+        """Approve every request to the target."""
+        return self.follow_requests.accept_all(target_id)
+
+    def list_incoming_follow_requests(
+        self,
+        target_id: int,
+    ) -> list[tuple[User, datetime]]:
+        """List incoming requests, newest first."""
+        return self.follow_requests.list_incoming(target_id)
+
+    def list_outgoing_follow_requests(
+        self,
+        requester_id: int,
+    ) -> list[tuple[User, datetime]]:
+        """List outgoing requests, newest first."""
+        return self.follow_requests.list_outgoing(requester_id)

@@ -394,3 +394,19 @@ class AdminModerationError(Exception):
     def __init__(self) -> None:
         """Initialize AdminModerationError."""
         super().__init__("Admins cannot moderate another admin.")
+
+
+class FollowRequestAlreadyExistsError(Exception):
+    """Follow request already sent."""
+
+    def __init__(self) -> None:
+        """Describe the request failure."""
+        super().__init__("Follow request already sent.")
+
+
+class FollowRequestNotFoundError(Exception):
+    """Follow request not found."""
+
+    def __init__(self) -> None:
+        """Describe the request failure."""
+        super().__init__("Follow request not found.")

@@ -80,3 +80,14 @@ ALTER TABLE users ADD COLUMN IF NOT EXISTS suspended_until TIMESTAMPTZ;
 ALTER TABLE books ADD COLUMN IF NOT EXISTS num_pages INT;
 ALTER TABLE user_book_activities ADD COLUMN IF NOT EXISTS started_at DATE;
 ALTER TABLE user_book_activities ADD COLUMN IF NOT EXISTS finished_at DATE;
+
+-- Pending follow requests to private profiles.
+CREATE TABLE IF NOT EXISTS follow_requests (
+    requester_id INT NOT NULL REFERENCES users(id_user) ON DELETE CASCADE,
+    target_id INT NOT NULL REFERENCES users(id_user) ON DELETE CASCADE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (requester_id, target_id),
+    CHECK (requester_id <> target_id)
+);
+CREATE INDEX IF NOT EXISTS idx_follow_requests_target
+    ON follow_requests (target_id);
